@@ -325,6 +325,37 @@ void RendererShaderVk::CompileInternal(bool isRenderThread)
 	{
 		cemuLog_log(LogType::Force, fmt::format("GLSL parsing failed for {:016x}_{:016x}: \"{}\"", m_baseHash, m_auxHash, Shader.getInfoLog()));
 		cemuLog_logDebug(LogType::Force, "GLSL source:\n{}", m_glslCode);
+		{
+			// Diagnostics: also log the shader stage and every line of the generated GLSL that declares
+			// a location (inputs, outputs, attributes). Only the first few failures are logged so the log stays readable.
+			static std::atomic_int s_parseFailureDetailCount{ 0 };
+			if (s_parseFailureDetailCount.fetch_add(1) < 6)
+			{
+				const char* stageName = (state == EShLangVertex) ? "vertex" : ((state == EShLangFragment) ? "fragment" : "geometry");
+				std::string locationLines;
+				int lineCount = 0;
+				size_t pos = 0;
+				while (pos < m_glslCode.size() && lineCount < 60)
+				{
+					size_t end = m_glslCode.find('\n', pos);
+					if (end == std::string::npos)
+						end = m_glslCode.size();
+					std::string_view line(m_glslCode.data() + pos, end - pos);
+					const bool isDefine = line.find("#define") != std::string_view::npos;
+					const bool isLocationLine = line.find("location") != std::string_view::npos ||
+						line.find("ATTR_LAYOUT(") != std::string_view::npos ||
+						line.find("V2G_LAYOUT") != std::string_view::npos;
+					if (!isDefine && isLocationLine)
+					{
+						locationLines.append(line);
+						locationLines.push_back('\n');
+						lineCount++;
+					}
+					pos = end + 1;
+				}
+				cemuLog_log(LogType::Force, fmt::format("GLSL parse failure details for {:016x}_{:016x} ({} shader), declarations with a location:\n{}", m_baseHash, m_auxHash, stageName, locationLines));
+			}
+		}
 		cemu_assert_debug(false);
 		FinishCompilation();
 		return;
