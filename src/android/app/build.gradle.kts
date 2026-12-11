@@ -85,6 +85,8 @@ android {
             applicationIdSuffix = ".debug"
         }
         release {
+            // installs next to the original app (different app id), so no data is lost when testing
+            applicationIdSuffix = ".claude"
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
