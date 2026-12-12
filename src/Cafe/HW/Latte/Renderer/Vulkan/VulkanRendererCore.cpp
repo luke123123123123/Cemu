@@ -1303,6 +1303,67 @@ void VulkanRenderer::draw_beginSequence()
 
 // Diagnostics: measure how much CPU time drawcalls take, split into drawcalls with and without stream-out.
 // Prints one summary line per ~5 seconds to the log.
+
+#if defined(__linux__)
+#include <dirent.h>
+#include <unistd.h>
+#include <fstream>
+#include <sstream>
+#include <map>
+#include <algorithm>
+// Diagnostics: logs the busiest threads of the process (percent of one CPU core, and the core they last ran on)
+static void ClaudeDiag_LogBusyThreads(double intervalSeconds)
+{
+	struct ThreadInfo { std::string name; uint64 ticks; int cpu; };
+	static std::map<int, uint64> s_lastTicks;
+	std::vector<std::pair<double, std::string>> result;
+	DIR* dir = opendir("/proc/self/task");
+	if (!dir)
+		return;
+	const long clkTck = sysconf(_SC_CLK_TCK);
+	while (dirent* entry = readdir(dir))
+	{
+		int tid = atoi(entry->d_name);
+		if (tid <= 0)
+			continue;
+		std::ifstream f(std::string("/proc/self/task/") + entry->d_name + "/stat");
+		std::string line;
+		if (!std::getline(f, line))
+			continue;
+		size_t open = line.find('(');
+		size_t close = line.rfind(')');
+		if (open == std::string::npos || close == std::string::npos)
+			continue;
+		std::string name = line.substr(open + 1, close - open - 1);
+		std::istringstream rest(line.substr(close + 2));
+		std::string tok;
+		uint64 utime = 0, stime = 0;
+		int cpu = -1;
+		for (int i = 3; rest >> tok; i++)
+		{
+			if (i == 14) utime = strtoull(tok.c_str(), nullptr, 10);
+			else if (i == 15) stime = strtoull(tok.c_str(), nullptr, 10);
+			else if (i == 39) { cpu = atoi(tok.c_str()); break; }
+		}
+		uint64 total = utime + stime;
+		uint64 prev = s_lastTicks.count(tid) ? s_lastTicks[tid] : total;
+		s_lastTicks[tid] = total;
+		double pct = (double)(total - prev) / (double)clkTck / intervalSeconds * 100.0;
+		if (pct >= 5.0)
+			result.emplace_back(pct, fmt::format("{}({}) {:.0f}% core{}", name, tid, pct, cpu));
+	}
+	closedir(dir);
+	std::sort(result.begin(), result.end(), [](auto& a, auto& b) { return a.first > b.first; });
+	std::string out;
+	for (size_t i = 0; i < result.size() && i < 10; i++)
+	{
+		out += result[i].second;
+		out += "; ";
+	}
+	cemuLog_log(LogType::Force, "BusyThreads: {}", out);
+}
+#endif
+
 namespace ClaudeDiag
 {
 	std::atomic<uint64_t> gpuFenceWaitNs{ 0 };
@@ -1347,6 +1408,9 @@ namespace
 					s_drawStats.drawCount, s_drawStats.drawNs / 1000000, s_drawStats.streamoutDrawCount, s_drawStats.streamoutDrawNs / 1000000, s_drawStats.invalidPipelineCount);
 				cemuLog_log(LogType::Force, "FrameStats(5s): frames presented={}, waiting for GPU={} ms ({} waits), waiting for next screen image={} ms, in present call={} ms",
 					ClaudeDiag::presentCount.exchange(0), ClaudeDiag::gpuFenceWaitNs.exchange(0) / 1000000, ClaudeDiag::gpuFenceWaitCount.exchange(0), ClaudeDiag::acquireWaitNs.exchange(0) / 1000000, ClaudeDiag::presentNs.exchange(0) / 1000000);
+#if defined(__linux__)
+				ClaudeDiag_LogBusyThreads(std::chrono::duration<double>(now - s_drawStats.lastReport).count());
+#endif
 				s_drawStats = DrawStats();
 			}
 		}
