@@ -1,4 +1,5 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
+#include <chrono>
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.h"
@@ -1299,6 +1300,47 @@ void VulkanRenderer::draw_beginSequence()
 		m_state.drawSequenceSkip = true;
 }
 
+// Diagnostics: measure how much CPU time drawcalls take, split into drawcalls with and without stream-out.
+// Prints one summary line per ~5 seconds to the log.
+namespace
+{
+	struct DrawStats
+	{
+		uint64 drawCount = 0;
+		uint64 streamoutDrawCount = 0;
+		uint64 drawNs = 0;
+		uint64 streamoutDrawNs = 0;
+		uint64 invalidPipelineCount = 0;
+		std::chrono::steady_clock::time_point lastReport = std::chrono::steady_clock::now();
+	};
+	DrawStats s_drawStats;
+
+	struct DrawStatsScope
+	{
+		std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+		bool streamout;
+		explicit DrawStatsScope(bool isStreamout) : streamout(isStreamout) {}
+		~DrawStatsScope()
+		{
+			auto now = std::chrono::steady_clock::now();
+			uint64 ns = (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count();
+			s_drawStats.drawCount++;
+			s_drawStats.drawNs += ns;
+			if (streamout)
+			{
+				s_drawStats.streamoutDrawCount++;
+				s_drawStats.streamoutDrawNs += ns;
+			}
+			if (now - s_drawStats.lastReport > std::chrono::seconds(5))
+			{
+				cemuLog_log(LogType::Force, "DrawStats(5s): draws={} (cpu {} ms), streamout draws={} (cpu {} ms), draws skipped for invalid pipeline={}",
+					s_drawStats.drawCount, s_drawStats.drawNs / 1000000, s_drawStats.streamoutDrawCount, s_drawStats.streamoutDrawNs / 1000000, s_drawStats.invalidPipelineCount);
+				s_drawStats = DrawStats();
+			}
+		}
+	};
+}
+
 void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 instanceCount, uint32 count, MPTR indexDataMPTR, Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE indexType, bool isFirst)
 {
 	if (m_state.drawSequenceSkip)
@@ -1306,6 +1348,7 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 		LatteGPUState.drawCallCounter++;
 		return;
 	}
+	DrawStatsScope drawStatsScope(LatteGPUState.contextRegister[mmVGT_STRMOUT_EN] != 0);
 
 	// fast clear color as depth
 	if (LatteGPUState.contextNew.GetSpecialStateValues()[8] != 0)
@@ -1425,6 +1468,7 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 	if (vkObjPipeline->GetPipeline() == VK_NULL_HANDLE)
 	{
 		// invalid/uninitialized pipeline
+		s_drawStats.invalidPipelineCount++;
 		m_state.activeVertexDS = nullptr;
 		return;
 	}

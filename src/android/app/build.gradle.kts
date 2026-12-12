@@ -77,6 +77,14 @@ android {
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")
                 keyPassword = System.getenv("ANDROID_KEY_STORE_PASSWORD")
             }
+        } else {
+            // fixed key for test builds, so a new test build can be installed over the previous one
+            create("testKey") {
+                storeFile = file("../test-signing.jks")
+                storePassword = "cemutest"
+                keyAlias = "cemutest"
+                keyPassword = "cemutest"
+            }
         }
     }
 
@@ -95,7 +103,7 @@ android {
             signingConfig = if (keystoreFilePath != null) {
                 signingConfigs.getByName("release")
             } else {
-                signingConfigs.getByName("debug")
+                signingConfigs.getByName("testKey")
             }
         }
     }
