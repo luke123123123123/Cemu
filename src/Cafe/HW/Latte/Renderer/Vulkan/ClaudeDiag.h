@@ -1,0 +1,25 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <chrono>
+
+// Diagnostics counters (test build): time the CPU spends waiting for the GPU / for the screen
+namespace ClaudeDiag
+{
+	extern std::atomic<uint64_t> gpuFenceWaitNs;   // waiting for GPU command buffers to finish
+	extern std::atomic<uint64_t> gpuFenceWaitCount;
+	extern std::atomic<uint64_t> acquireWaitNs;    // waiting for the next swapchain image (screen / vsync)
+	extern std::atomic<uint64_t> presentNs;        // time spent inside vkQueuePresentKHR
+	extern std::atomic<uint64_t> presentCount;     // frames presented
+
+	struct ScopedTimer
+	{
+		std::atomic<uint64_t>& target;
+		std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+		explicit ScopedTimer(std::atomic<uint64_t>& t) : target(t) {}
+		~ScopedTimer()
+		{
+			target += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+		}
+	};
+}

@@ -1,5 +1,6 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
 #include <chrono>
+#include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.h"
@@ -1302,6 +1303,15 @@ void VulkanRenderer::draw_beginSequence()
 
 // Diagnostics: measure how much CPU time drawcalls take, split into drawcalls with and without stream-out.
 // Prints one summary line per ~5 seconds to the log.
+namespace ClaudeDiag
+{
+	std::atomic<uint64_t> gpuFenceWaitNs{ 0 };
+	std::atomic<uint64_t> gpuFenceWaitCount{ 0 };
+	std::atomic<uint64_t> acquireWaitNs{ 0 };
+	std::atomic<uint64_t> presentNs{ 0 };
+	std::atomic<uint64_t> presentCount{ 0 };
+}
+
 namespace
 {
 	struct DrawStats
@@ -1335,6 +1345,8 @@ namespace
 			{
 				cemuLog_log(LogType::Force, "DrawStats(5s): draws={} (cpu {} ms), streamout draws={} (cpu {} ms), draws skipped for invalid pipeline={}",
 					s_drawStats.drawCount, s_drawStats.drawNs / 1000000, s_drawStats.streamoutDrawCount, s_drawStats.streamoutDrawNs / 1000000, s_drawStats.invalidPipelineCount);
+				cemuLog_log(LogType::Force, "FrameStats(5s): frames presented={}, waiting for GPU={} ms ({} waits), waiting for next screen image={} ms, in present call={} ms",
+					ClaudeDiag::presentCount.exchange(0), ClaudeDiag::gpuFenceWaitNs.exchange(0) / 1000000, ClaudeDiag::gpuFenceWaitCount.exchange(0), ClaudeDiag::acquireWaitNs.exchange(0) / 1000000, ClaudeDiag::presentNs.exchange(0) / 1000000);
 				s_drawStats = DrawStats();
 			}
 		}

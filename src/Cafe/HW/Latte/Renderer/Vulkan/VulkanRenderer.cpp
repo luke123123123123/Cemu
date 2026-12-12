@@ -1,4 +1,5 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
+#include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.h"
@@ -2181,6 +2182,8 @@ void VulkanRenderer::WaitForNextFinishedCommandBuffer()
 {
 	cemu_assert_debug(m_commandBufferSyncIndex != m_commandBufferIndex);
 	// wait on least recently submitted command buffer
+	ClaudeDiag::gpuFenceWaitCount++;
+	ClaudeDiag::ScopedTimer claudeFenceTimer(ClaudeDiag::gpuFenceWaitNs);
 	VkResult result = vkWaitForFences(m_logicalDevice, 1, &m_cmd_buffer_fences[m_commandBufferSyncIndex], true, UINT64_MAX);
 	if (result == VK_TIMEOUT)
 	{
@@ -3127,7 +3130,12 @@ void VulkanRenderer::SwapBuffer(bool mainWindow)
 		}
 	}
 
-	VkResult result = vkQueuePresentKHR(m_presentQueue, &presentInfo);
+	VkResult result;
+	{
+		ClaudeDiag::ScopedTimer claudePresentTimer(ClaudeDiag::presentNs);
+		ClaudeDiag::presentCount++;
+		result = vkQueuePresentKHR(m_presentQueue, &presentInfo);
+	}
 	if (result < 0 && result != VK_ERROR_OUT_OF_DATE_KHR
 #if BOOST_PLAT_ANDROID
 		&& result != VK_ERROR_SURFACE_LOST_KHR

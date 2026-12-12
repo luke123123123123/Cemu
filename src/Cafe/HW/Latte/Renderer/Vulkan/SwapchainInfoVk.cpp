@@ -1,4 +1,5 @@
 #include "SwapchainInfoVk.h"
+#include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
 
 #include "config/CemuConfig.h"
 #include "WindowSystem.h"
@@ -234,7 +235,10 @@ bool SwapchainInfoVk::IsValid() const
 void SwapchainInfoVk::WaitAvailableFence()
 {
 	if(m_awaitableFence != VK_NULL_HANDLE)
+	{
+		ClaudeDiag::ScopedTimer claudeAcquireTimer(ClaudeDiag::acquireWaitNs);
 		vkWaitForFences(m_logicalDevice, 1, &m_awaitableFence, VK_TRUE, UINT64_MAX);
+	}
 	m_awaitableFence = VK_NULL_HANDLE;
 }
 
