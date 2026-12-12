@@ -49,6 +49,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             ),
         )
         Toggle(
+            label = tr("Skip stream-out draws (test)"),
+            description = tr("Skips draws that use stream-out. Can be faster on Mali GPUs, but some effects may be missing. Takes effect for the next started game"),
+            initialCheckedState = NativeSettings::getSkipStreamout,
+            onCheckedChanged = NativeSettings::setSkipStreamout,
+        )
+        Toggle(
             label = tr("Accurate barriers"),
             description = tr("Disabling the accurate barriers option will lead to flickering graphics but may improve performance. It is highly recommended to leave it turned on"),
             initialCheckedState = NativeSettings::getAccurateBarriers,

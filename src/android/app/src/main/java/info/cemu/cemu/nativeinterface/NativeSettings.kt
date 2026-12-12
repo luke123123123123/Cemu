@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getSkipStreamout(): Boolean
+
+    @JvmStatic
+    external fun setSkipStreamout(value: Boolean)
+
+    @JvmStatic
     external fun getAccurateBarriers(): Boolean
 
     @JvmStatic

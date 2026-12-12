@@ -1249,6 +1249,13 @@ void VulkanRenderer::draw_beginSequence()
 
 	bool streamoutEnable = LatteGPUState.contextRegister[mmVGT_STRMOUT_EN] != 0;
 
+	if (streamoutEnable && GetConfig().vk_skip_streamout)
+	{
+		// test option: skip stream-out drawcalls (each one ends the render pass, which is expensive on tile-based GPUs)
+		m_state.drawSequenceSkip = true;
+		return;
+	}
+
 	// update shader state
 	LatteSHRC_UpdateActiveShaders();
 	if (LatteGPUState.activeShaderHasError)
