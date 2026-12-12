@@ -650,6 +650,7 @@ VulkanRenderer::VulkanRenderer()
 	{
 		m_featureControl.mode.useTFEmulationViaSSBO = deviceFeatures.vertexPipelineStoresAndAtomics = m_featureControl.deviceFeatures.vertex_pipeline_stores_and_atomics;
 	}
+	cemuLog_log(LogType::Force, "Vulkan: stream-out via SSBO: {}, VK_EXT_transform_feedback: {}", m_featureControl.mode.useTFEmulationViaSSBO ? "yes" : "no", m_featureControl.deviceExtensions.transform_feedback ? "yes" : "no");
 
 	void* deviceExtensionFeatures = nullptr;
 

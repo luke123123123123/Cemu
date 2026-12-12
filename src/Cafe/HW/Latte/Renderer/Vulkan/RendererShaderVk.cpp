@@ -344,7 +344,9 @@ void RendererShaderVk::CompileInternal(bool isRenderThread)
 					const bool isDefine = line.find("#define") != std::string_view::npos;
 					const bool isLocationLine = line.find("location") != std::string_view::npos ||
 						line.find("ATTR_LAYOUT(") != std::string_view::npos ||
-						line.find("V2G_LAYOUT") != std::string_view::npos;
+						line.find("V2G_LAYOUT") != std::string_view::npos ||
+						line.find("XFB_BLOCK_LAYOUT") != std::string_view::npos ||
+						line.find("xfb_") != std::string_view::npos;
 					if (!isDefine && isLocationLine)
 					{
 						locationLines.append(line);

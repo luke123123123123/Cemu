@@ -548,7 +548,9 @@ namespace LatteDecompiler
 			}
 			else
 			{
-				sint32 locationOffset = 0; // glslang wants a location for xfb outputs
+				// glslang wants a location for xfb outputs. Start above the 32 vertex output locations that are
+				// always declared (real + dummy pass parameters), otherwise glslang reports "overlapping use of location"
+				sint32 locationOffset = 32;
 				for (uint32 i = 0; i < LATTE_NUM_STREAMOUT_BUFFER; i++)
 				{
 					if (!decompilerContext->output->streamoutBufferWriteMask[i])
