@@ -1371,6 +1371,46 @@ static void ClaudeDiag_LogBusyThreads(double intervalSeconds)
 }
 #endif
 
+#if defined(__linux__)
+// Diagnostics: current CPU clock per core (MHz) and a few temperatures, if the system lets the app read them
+static std::string ClaudeDiag_ReadSystemInfo()
+{
+	std::string out = "cpu MHz:";
+	for (int i = 0; i < 8; i++)
+	{
+		long khz = -1;
+		for (const char* name : { "scaling_cur_freq", "cpuinfo_cur_freq" })
+		{
+			std::ifstream f(fmt::format("/sys/devices/system/cpu/cpu{}/cpufreq/{}", i, name));
+			if (f >> khz)
+				break;
+			khz = -1;
+		}
+		if (khz < 0)
+			out += " ?";
+		else
+			out += fmt::format(" {}", khz / 1000);
+	}
+	out += " | temp:";
+	int shown = 0;
+	for (int z = 0; z < 40 && shown < 8; z++)
+	{
+		std::ifstream ft(fmt::format("/sys/class/thermal/thermal_zone{}/temp", z));
+		std::ifstream fn(fmt::format("/sys/class/thermal/thermal_zone{}/type", z));
+		long milli;
+		std::string type;
+		if ((ft >> milli) && (fn >> type))
+		{
+			out += fmt::format(" {}={:.0f}C", type, milli / 1000.0);
+			shown++;
+		}
+	}
+	if (shown == 0)
+		out += " ?";
+	return out;
+}
+#endif
+
 namespace ClaudeDiag
 {
 	std::atomic<uint64_t> gpuFenceWaitNs{ 0 };
@@ -1419,7 +1459,14 @@ namespace
 					s_drawStats.drawCount, s_drawStats.drawNs / 1000000, s_drawStats.streamoutDrawCount, s_drawStats.streamoutDrawNs / 1000000, s_drawStats.invalidPipelineCount);
 				cemuLog_log(LogType::Force, "FrameStats(5s): frames presented={}, waiting for GPU={} ms ({} waits), waiting for next screen image={} ms, in present call={} ms",
 					ClaudeDiag::presentCount.exchange(0), ClaudeDiag::gpuFenceWaitNs.exchange(0) / 1000000, ClaudeDiag::gpuFenceWaitCount.exchange(0), ClaudeDiag::acquireWaitNs.exchange(0) / 1000000, ClaudeDiag::presentNs.exchange(0) / 1000000);
+				{
+					static uint32 s_lastGameFrameCounter = LatteGPUState.frameCounter;
+					uint32 gameFrames = LatteGPUState.frameCounter - s_lastGameFrameCounter;
+					s_lastGameFrameCounter = LatteGPUState.frameCounter;
+					cemuLog_log(LogType::Force, "GameFrames(5s): emulated game frames={} ({:.1f}/s)", gameFrames, gameFrames / 5.0);
+				}
 #if defined(__linux__)
+				cemuLog_log(LogType::Force, "System: {}", ClaudeDiag_ReadSystemInfo());
 				ClaudeDiag_LogBusyThreads(std::chrono::duration<double>(now - s_drawStats.lastReport).count());
 #endif
 				cemuLog_log(LogType::Force, "TextureStats(5s): slices converted={}, converted data={} MB, cpu convert={} ms, upload call={} ms",
