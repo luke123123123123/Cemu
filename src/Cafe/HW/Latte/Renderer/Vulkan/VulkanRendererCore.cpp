@@ -1378,6 +1378,10 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> acquireWaitNs{ 0 };
 	std::atomic<uint64_t> presentNs{ 0 };
 	std::atomic<uint64_t> presentCount{ 0 };
+	std::atomic<uint64_t> texDecodeNs{ 0 };
+	std::atomic<uint64_t> texUploadNs{ 0 };
+	std::atomic<uint64_t> texCount{ 0 };
+	std::atomic<uint64_t> texBytes{ 0 };
 }
 
 namespace
@@ -1418,6 +1422,8 @@ namespace
 #if defined(__linux__)
 				ClaudeDiag_LogBusyThreads(std::chrono::duration<double>(now - s_drawStats.lastReport).count());
 #endif
+				cemuLog_log(LogType::Force, "TextureStats(5s): slices converted={}, converted data={} MB, cpu convert={} ms, upload call={} ms",
+					ClaudeDiag::texCount.exchange(0), ClaudeDiag::texBytes.exchange(0) / (1024 * 1024), ClaudeDiag::texDecodeNs.exchange(0) / 1000000, ClaudeDiag::texUploadNs.exchange(0) / 1000000);
 				s_drawStats = DrawStats();
 			}
 		}
