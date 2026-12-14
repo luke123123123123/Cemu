@@ -281,6 +281,12 @@ Java_info_cemu_cemu_nativeinterface_NativeEmulation_setSurface(JNIEnv* env, [[ma
 			ANativeWindow_release(static_cast<ANativeWindow*>(oldWindow));
 		auto newSurface = ANativeWindow_fromSurface(env, surface);
 		ANativeWindow_acquire(newSurface);
+		// Wii U games run at 60 Hz: tell Android, so it does not lower the display refresh rate (which could lock the game to 30 fps)
+		if (isMainCanvas)
+		{
+			int32_t rc = ANativeWindow_setFrameRate(newSurface, 60.0f, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+			cemuLog_log(LogType::Force, "Android: ANativeWindow_setFrameRate(60) result={}", rc);
+		}
 		windowHandleInfo.surface = newSurface;
 		windowHandleInfo.surface.notify_all();
 	});

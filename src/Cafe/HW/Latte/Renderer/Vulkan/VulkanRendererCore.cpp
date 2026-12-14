@@ -1313,6 +1313,7 @@ void VulkanRenderer::draw_beginSequence()
 
 #if defined(__linux__)
 #include <dirent.h>
+#include <cstring>
 #include <unistd.h>
 #include <fstream>
 #include <sstream>
@@ -1368,6 +1369,78 @@ static void ClaudeDiag_LogBusyThreads(double intervalSeconds)
 		out += "; ";
 	}
 	cemuLog_log(LogType::Force, "BusyThreads: {}", out);
+}
+
+// Diagnostics: memory situation of the phone and how often this process had to wait for memory (page faults)
+static void ClaudeDiag_LogMemory()
+{
+	auto readKb = [](const char* path, const char* key) -> long {
+		std::ifstream f(path);
+		std::string line;
+		size_t keyLen = strlen(key);
+		while (std::getline(f, line))
+		{
+			if (line.compare(0, keyLen, key) == 0)
+				return atol(line.c_str() + keyLen);
+		}
+		return -1;
+	};
+	long memAvail = readKb("/proc/meminfo", "MemAvailable:");
+	long swapFree = readKb("/proc/meminfo", "SwapFree:");
+	long swapTotal = readKb("/proc/meminfo", "SwapTotal:");
+	long rss = readKb("/proc/self/status", "VmRSS:");
+	// page faults of this process
+	static uint64 s_lastMinFlt = 0, s_lastMajFlt = 0;
+	uint64 minFlt = 0, majFlt = 0;
+	{
+		std::ifstream f("/proc/self/stat");
+		std::string line;
+		if (std::getline(f, line))
+		{
+			size_t close = line.rfind(')');
+			if (close != std::string::npos)
+			{
+				std::istringstream rest(line.substr(close + 2));
+				std::string tok;
+				for (int i = 3; rest >> tok; i++)
+				{
+					if (i == 10) minFlt = strtoull(tok.c_str(), nullptr, 10);
+					else if (i == 12) { majFlt = strtoull(tok.c_str(), nullptr, 10); break; }
+				}
+			}
+		}
+	}
+	// threads that are stuck waiting for I/O or memory (state D)
+	int dState = 0, total = 0;
+	std::string dNames;
+	if (DIR* dir = opendir("/proc/self/task"))
+	{
+		while (dirent* entry = readdir(dir))
+		{
+			if (atoi(entry->d_name) <= 0)
+				continue;
+			std::ifstream f(std::string("/proc/self/task/") + entry->d_name + "/stat");
+			std::string line;
+			if (!std::getline(f, line))
+				continue;
+			size_t open = line.find('('), close = line.rfind(')');
+			if (open == std::string::npos || close == std::string::npos)
+				continue;
+			total++;
+			if (line[close + 2] == 'D')
+			{
+				dState++;
+				if (dNames.size() < 120)
+					dNames += line.substr(open + 1, close - open - 1) + " ";
+			}
+		}
+		closedir(dir);
+	}
+	cemuLog_log(LogType::Force, "Memory: free for apps={} MB, swap used={}/{} MB, game process uses={} MB | page faults last 5s: minor={}, major={} | threads in I/O-or-memory wait right now: {}/{} {}",
+		memAvail / 1024, (swapTotal - swapFree) / 1024, swapTotal / 1024, rss / 1024,
+		minFlt - s_lastMinFlt, majFlt - s_lastMajFlt, dState, total, dNames);
+	s_lastMinFlt = minFlt;
+	s_lastMajFlt = majFlt;
 }
 #endif
 
@@ -1474,6 +1547,7 @@ namespace
 #if defined(__linux__)
 				cemuLog_log(LogType::Force, "System: {}", ClaudeDiag_ReadSystemInfo());
 				ClaudeDiag_LogBusyThreads(std::chrono::duration<double>(now - s_drawStats.lastReport).count());
+				ClaudeDiag_LogMemory();
 #endif
 				cemuLog_log(LogType::Force, "TextureStats(5s): slices converted={}, converted data={} MB, cpu convert={} ms, upload call={} ms",
 					ClaudeDiag::texCount.exchange(0), ClaudeDiag::texBytes.exchange(0) / (1024 * 1024), ClaudeDiag::texDecodeNs.exchange(0) / 1000000, ClaudeDiag::texUploadNs.exchange(0) / 1000000);
