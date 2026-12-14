@@ -18,6 +18,7 @@
 #endif // HAS_CUBEB
 
 #include <android/native_window_jni.h>
+#include <dlfcn.h>
 
 // forward declaration from main.cpp
 void CemuCommonInit();
@@ -284,8 +285,17 @@ Java_info_cemu_cemu_nativeinterface_NativeEmulation_setSurface(JNIEnv* env, [[ma
 		// Wii U games run at 60 Hz: tell Android, so it does not lower the display refresh rate (which could lock the game to 30 fps)
 		if (isMainCanvas)
 		{
-			int32_t rc = ANativeWindow_setFrameRate(newSurface, 60.0f, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
-			cemuLog_log(LogType::Force, "Android: ANativeWindow_setFrameRate(60) result={}", rc);
+			// the function lives in libnativewindow.so, so it is looked up at runtime instead of linked
+			using SetFrameRateFn = int32_t (*)(ANativeWindow*, float, int8_t);
+			void* lib = dlopen("libnativewindow.so", RTLD_NOW);
+			auto setFrameRate = lib ? reinterpret_cast<SetFrameRateFn>(dlsym(lib, "ANativeWindow_setFrameRate")) : nullptr;
+			if (setFrameRate)
+			{
+				int32_t rc = setFrameRate(newSurface, 60.0f, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+				cemuLog_log(LogType::Force, "Android: ANativeWindow_setFrameRate(60) result={}", rc);
+			}
+			else
+				cemuLog_log(LogType::Force, "Android: ANativeWindow_setFrameRate not available");
 		}
 		windowHandleInfo.surface = newSurface;
 		windowHandleInfo.surface.notify_all();
