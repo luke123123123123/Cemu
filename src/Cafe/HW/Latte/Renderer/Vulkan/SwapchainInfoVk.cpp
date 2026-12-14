@@ -445,6 +445,12 @@ VkSwapchainCreateInfoKHR SwapchainInfoVk::CreateSwapchainCreateInfo(VkSurfaceKHR
 #endif
 	createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 	createInfo.presentMode = ChoosePresentMode(swapchainSupport.presentModes);
+	{
+		std::string modes;
+		for (auto m : swapchainSupport.presentModes)
+			modes += fmt::format("{} ", (int)m);
+		cemuLog_log(LogType::Force, "Vulkan: swapchain present mode={} (0=immediate 1=mailbox 2=fifo 3=fifo_relaxed), available: {}, vsync setting={}, images={}, maxQueued={}", (int)createInfo.presentMode, modes, (int)GetConfig().vsync.GetValue(), imageCount, m_maxQueued);
+	}
 	createInfo.clipped = VK_TRUE;
 
 	cemuLog_logDebug(LogType::Force, "vulkan presentation mode: {}", createInfo.presentMode);
