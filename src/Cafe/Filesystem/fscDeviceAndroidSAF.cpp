@@ -3,6 +3,7 @@
 #include "Cafe/Filesystem/fsc.h"
 #include "Common/FileStream.h"
 #include "Common/android/FilesystemAndroid.h"
+#include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
 
 FSCVirtualFile_AndroidSAF::~FSCVirtualFile_AndroidSAF()
 {
@@ -66,7 +67,13 @@ uint32 FSCVirtualFile_AndroidSAF::fscReadData(void* buffer, uint32 size)
 	uint32 bytesLeft = (uint32)(m_fileSize - m_seek);
 	bytesLeft = std::min(bytesLeft, 0x7FFFFFFFu);
 	sint32 bytesToRead = std::min(bytesLeft, size);
-	uint32 bytesRead = m_fs->readData(buffer, bytesToRead);
+	uint32 bytesRead;
+	{
+		ClaudeDiag::ScopedTimer claudeReadTimer(ClaudeDiag::fsReadNs);
+		bytesRead = m_fs->readData(buffer, bytesToRead);
+	}
+	ClaudeDiag::fsReadCount++;
+	ClaudeDiag::fsReadBytes += bytesRead;
 	m_seek += bytesRead;
 	return bytesRead;
 }
@@ -154,6 +161,8 @@ FSCVirtualFile* FSCVirtualFile_AndroidSAF::OpenFile(const fs::path& path, FSC_AC
 
 	cemu_assert_debug(!HAS_FLAG(accessFlags, FSC_ACCESS_FLAG::WRITE_PERMISSION)); // writing not supported with SAF
 
+	ClaudeDiag::ScopedTimer claudeOpenTimer(ClaudeDiag::fsOpenNs);
+	ClaudeDiag::fsOpenCount++;
 	// attempt to open as file
 	if (HAS_FLAG(accessFlags, FSC_ACCESS_FLAG::OPEN_FILE))
 	{
@@ -182,6 +191,7 @@ FSCVirtualFile* FSCVirtualFile_AndroidSAF::OpenFile(const fs::path& path, FSC_AC
 		}
 	}
 	fscStatus = FSC_STATUS_FILE_NOT_FOUND;
+	ClaudeDiag::fsOpenFailCount++;
 	return nullptr;
 }
 

@@ -15,6 +15,12 @@ namespace ClaudeDiag
 	extern std::atomic<uint64_t> texUploadNs;      // time spent uploading converted textures to the GPU
 	extern std::atomic<uint64_t> texCount;         // number of texture slices converted
 	extern std::atomic<uint64_t> texBytes;         // bytes of converted texture data
+	extern std::atomic<uint64_t> fsOpenNs;         // time spent opening game files (Android storage access)
+	extern std::atomic<uint64_t> fsOpenCount;
+	extern std::atomic<uint64_t> fsOpenFailCount;  // opens that found no file
+	extern std::atomic<uint64_t> fsReadNs;         // time spent reading game file data
+	extern std::atomic<uint64_t> fsReadCount;
+	extern std::atomic<uint64_t> fsReadBytes;
 
 	struct ScopedTimer
 	{

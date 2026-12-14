@@ -1422,6 +1422,12 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> texUploadNs{ 0 };
 	std::atomic<uint64_t> texCount{ 0 };
 	std::atomic<uint64_t> texBytes{ 0 };
+	std::atomic<uint64_t> fsOpenNs{ 0 };
+	std::atomic<uint64_t> fsOpenCount{ 0 };
+	std::atomic<uint64_t> fsOpenFailCount{ 0 };
+	std::atomic<uint64_t> fsReadNs{ 0 };
+	std::atomic<uint64_t> fsReadCount{ 0 };
+	std::atomic<uint64_t> fsReadBytes{ 0 };
 }
 
 namespace
@@ -1471,6 +1477,9 @@ namespace
 #endif
 				cemuLog_log(LogType::Force, "TextureStats(5s): slices converted={}, converted data={} MB, cpu convert={} ms, upload call={} ms",
 					ClaudeDiag::texCount.exchange(0), ClaudeDiag::texBytes.exchange(0) / (1024 * 1024), ClaudeDiag::texDecodeNs.exchange(0) / 1000000, ClaudeDiag::texUploadNs.exchange(0) / 1000000);
+				cemuLog_log(LogType::Force, "FileIO(5s): game file opens={} (not found: {}, {} ms), reads={} ({} MB, {} ms)",
+					ClaudeDiag::fsOpenCount.exchange(0), ClaudeDiag::fsOpenFailCount.exchange(0), ClaudeDiag::fsOpenNs.exchange(0) / 1000000,
+					ClaudeDiag::fsReadCount.exchange(0), ClaudeDiag::fsReadBytes.exchange(0) / (1024 * 1024), ClaudeDiag::fsReadNs.exchange(0) / 1000000);
 				s_drawStats = DrawStats();
 			}
 		}
