@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getSkipAllDraws(): Boolean
+
+    @JvmStatic
+    external fun setSkipAllDraws(value: Boolean)
+
+    @JvmStatic
     external fun getSkipStreamout(): Boolean
 
     @JvmStatic

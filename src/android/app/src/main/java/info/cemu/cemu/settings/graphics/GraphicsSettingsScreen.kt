@@ -49,6 +49,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             ),
         )
         Toggle(
+            label = tr("DIAGNOSTIC: draw nothing (black screen)"),
+            description = tr("Only for a speed test: the game keeps running but nothing is drawn. Resets when the app is closed"),
+            initialCheckedState = NativeSettings::getSkipAllDraws,
+            onCheckedChanged = NativeSettings::setSkipAllDraws,
+        )
+        Toggle(
             label = tr("Skip stream-out draws (test)"),
             description = tr("Skips draws that use stream-out. Can be faster on Mali GPUs, but some effects may be missing. Takes effect for the next started game"),
             initialCheckedState = NativeSettings::getSkipStreamout,

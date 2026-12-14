@@ -1247,6 +1247,13 @@ void VulkanRenderer::draw_beginSequence()
 {
 	m_state.drawSequenceSkip = false;
 
+	if (GetConfig().vk_skip_all_draws)
+	{
+		// diagnostic: draw nothing at all
+		m_state.drawSequenceSkip = true;
+		return;
+	}
+
 	bool streamoutEnable = LatteGPUState.contextRegister[mmVGT_STRMOUT_EN] != 0;
 
 	if (streamoutEnable && GetConfig().vk_skip_streamout)

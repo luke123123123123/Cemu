@@ -461,6 +461,7 @@ struct CemuConfig
 	ConfigValue<float> userDisplayGamma { 2.2f }; // 0 = sRGB, >0 gamma
 
 	ConfigValue<bool> vk_accurate_barriers{ true };
+	bool vk_skip_all_draws = false; // diagnostic only, never saved: skips ALL draws (black screen) to find out if the GPU is the bottleneck
 	ConfigValue<bool> vk_skip_streamout{ true }; // test option: skip drawcalls that use stream-out (can be faster on tile-based GPUs, may cause missing effects)
 
 	struct
