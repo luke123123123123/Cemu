@@ -1218,7 +1218,11 @@ void VulkanRenderer::draw_setRenderPass()
 
 	performanceMonitor.vk.numBeginRenderpassPerFrame.increment();
 	ClaudeDiag::renderPassBegins++;
-	ClaudeDiag::RecordPassBegin(fboVk->GetExtend().width, fboVk->GetExtend().height, claudeBeginReason);
+	{
+		uint32 claudeBpp = (fboVk->colorBuffer[0].texture && fboVk->colorBuffer[0].texture->baseTexture) ? fboVk->colorBuffer[0].texture->baseTexture->GetBPP() : 0;
+		ClaudeDiag::RecordPassBegin(fboVk->GetExtend().width, fboVk->GetExtend().height, claudeBeginReason,
+			fmt::format("[{}x{} c{} {}bpp {}]", fboVk->GetExtend().width, fboVk->GetExtend().height, fboVk->calculateNumColorBuffers(), claudeBpp, fboVk->hasDepthBuffer() ? "depth" : "nodepth"));
+	}
 }
 
 void VulkanRenderer::draw_endRenderPass(std::source_location loc)
@@ -1520,9 +1524,16 @@ namespace ClaudeDiag
 		std::lock_guard<std::mutex> lock(s_passMutex);
 		s_passEndSites[fmt::format("{}:{}", base ? base + 1 : file, line)]++;
 	}
-	void RecordPassBegin(uint32_t width, uint32_t height, int reason)
+	static std::map<std::string, uint64_t> s_passFbos;
+	static std::map<std::string, uint64_t> s_passTransitions;
+	static std::string s_lastFboDesc;
+	void RecordPassBegin(uint32_t width, uint32_t height, int reason, const std::string& description)
 	{
 		std::lock_guard<std::mutex> lock(s_passMutex);
+		s_passFbos[description]++;
+		if (!s_lastFboDesc.empty())
+			s_passTransitions[s_lastFboDesc + " -> " + description]++;
+		s_lastFboDesc = description;
 		s_passSizes[fmt::format("{}x{}", width, height)]++;
 		if (reason >= 0 && reason < 3)
 			s_passReasons[reason]++;
@@ -1543,6 +1554,10 @@ namespace ClaudeDiag
 		std::lock_guard<std::mutex> lock(s_passMutex);
 		std::string out = fmt::format("passes began: after pass ended elsewhere={}, different framebuffer={}, same framebuffer restarted={} | sizes: {}| passes ended by (file:line): {}",
 			s_passReasons[0], s_passReasons[1], s_passReasons[2], TopOf(s_passSizes, 6), TopOf(s_passEndSites, 8));
+		out += fmt::format("\n    framebuffers [size, number of color buffers, bits per pixel of the first, depth]: {}", TopOf(s_passFbos, 10));
+		out += fmt::format("\n    most common switches: {}", TopOf(s_passTransitions, 10));
+		s_passFbos.clear();
+		s_passTransitions.clear();
 		s_passEndSites.clear();
 		s_passSizes.clear();
 		s_passReasons[0] = s_passReasons[1] = s_passReasons[2] = 0;

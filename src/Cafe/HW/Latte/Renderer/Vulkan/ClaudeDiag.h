@@ -41,6 +41,6 @@ namespace ClaudeDiag
 {
 	// render pass bookkeeping: who ends passes, why new passes start, and their sizes
 	void RecordPassEnd(const char* file, unsigned line);
-	void RecordPassBegin(uint32_t width, uint32_t height, int reason); // reason: 0 = after pass ended elsewhere, 1 = different framebuffer, 2 = same framebuffer restarted
+	void RecordPassBegin(uint32_t width, uint32_t height, int reason, const std::string& description); // reason: 0 = after pass ended elsewhere, 1 = different framebuffer, 2 = same framebuffer restarted
 	std::string TakePassReport(); // returns a summary and resets the counters
 }
