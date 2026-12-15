@@ -50,7 +50,7 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
         )
         Toggle(
             label = tr("DIAGNOSTIC: draw nothing (black screen)"),
-            description = tr("Only for a speed test: the game keeps running but nothing is drawn. Resets when the app is closed"),
+            description = tr("Only for a speed test: the game keeps running but nothing is drawn. TURN THIS OFF AGAIN afterwards. Takes effect for the next started game"),
             initialCheckedState = NativeSettings::getSkipAllDraws,
             onCheckedChanged = NativeSettings::setSkipAllDraws,
         )
