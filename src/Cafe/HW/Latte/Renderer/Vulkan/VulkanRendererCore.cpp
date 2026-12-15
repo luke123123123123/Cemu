@@ -1573,9 +1573,8 @@ namespace ClaudeDiag
 		s_tinyDraws[key]++;
 		s_tinyDrawTotal++;
 	}
-	std::string TakeTinyReport()
+	static std::string TakeTinyReportLocked() // caller must hold s_passMutex
 	{
-		std::lock_guard<std::mutex> lock(s_passMutex);
 		std::string out = fmt::format("draws into tiny targets={} | most common (vertex shader, pixel shader, vertices, instances, textures read): {}", s_tinyDrawTotal, TopOf(s_tinyDraws, 10));
 		s_tinyDraws.clear();
 		s_tinyDrawTotal = 0;
@@ -1588,7 +1587,7 @@ namespace ClaudeDiag
 			s_passReasons[0], s_passReasons[1], s_passReasons[2], TopOf(s_passSizes, 6), TopOf(s_passEndSites, 8));
 		out += fmt::format("\n    framebuffers [size, number of color buffers, bits per pixel of the first, depth]: {}", TopOf(s_passFbos, 10));
 		out += fmt::format("\n    most common switches: {}", TopOf(s_passTransitions, 10));
-		out += "\n    " + TakeTinyReport();
+		out += "\n    " + TakeTinyReportLocked();
 		s_passFbos.clear();
 		s_passTransitions.clear();
 		s_passEndSites.clear();
