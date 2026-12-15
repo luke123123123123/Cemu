@@ -1,6 +1,11 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
 #include <chrono>
 #include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
+#include <mutex>
+#include <map>
+#include <vector>
+#include <algorithm>
+#include <cstring>
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.h"
@@ -1176,6 +1181,7 @@ void VulkanRenderer::draw_setRenderPass()
 			sync_inputTexturesChanged();
 		return;
 	}
+	const int claudeBeginReason = (m_state.activeRenderpassFBO == nullptr) ? 0 : (m_state.activeRenderpassFBO != fboVk ? 1 : 2);
 	draw_endRenderPass();
 	if (m_state.descriptorSetsChanged)
 		sync_inputTexturesChanged();
@@ -1212,12 +1218,14 @@ void VulkanRenderer::draw_setRenderPass()
 
 	performanceMonitor.vk.numBeginRenderpassPerFrame.increment();
 	ClaudeDiag::renderPassBegins++;
+	ClaudeDiag::RecordPassBegin(fboVk->GetExtend().width, fboVk->GetExtend().height, claudeBeginReason);
 }
 
-void VulkanRenderer::draw_endRenderPass()
+void VulkanRenderer::draw_endRenderPass(std::source_location loc)
 {
 	if (!m_state.activeRenderpassFBO)
 		return;
+	ClaudeDiag::RecordPassEnd(loc.file_name(), loc.line());
 	if (m_featureControl.deviceExtensions.dynamic_rendering)
 		vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
 	else
@@ -1502,6 +1510,44 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> presentNs{ 0 };
 	std::atomic<uint64_t> presentCount{ 0 };
 	std::atomic<uint64_t> renderPassBegins{ 0 };
+	static std::mutex s_passMutex;
+	static std::map<std::string, uint64_t> s_passEndSites;
+	static std::map<std::string, uint64_t> s_passSizes;
+	static uint64_t s_passReasons[3] = { 0, 0, 0 };
+	void RecordPassEnd(const char* file, unsigned line)
+	{
+		const char* base = strrchr(file, '/');
+		std::lock_guard<std::mutex> lock(s_passMutex);
+		s_passEndSites[fmt::format("{}:{}", base ? base + 1 : file, line)]++;
+	}
+	void RecordPassBegin(uint32_t width, uint32_t height, int reason)
+	{
+		std::lock_guard<std::mutex> lock(s_passMutex);
+		s_passSizes[fmt::format("{}x{}", width, height)]++;
+		if (reason >= 0 && reason < 3)
+			s_passReasons[reason]++;
+	}
+	static std::string TopOf(std::map<std::string, uint64_t>& m, size_t n)
+	{
+		std::vector<std::pair<uint64_t, std::string>> v;
+		for (auto& kv : m)
+			v.emplace_back(kv.second, kv.first);
+		std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+		std::string out;
+		for (size_t i = 0; i < v.size() && i < n; i++)
+			out += fmt::format("{}={} ", v[i].second, v[i].first);
+		return out;
+	}
+	std::string TakePassReport()
+	{
+		std::lock_guard<std::mutex> lock(s_passMutex);
+		std::string out = fmt::format("passes began: after pass ended elsewhere={}, different framebuffer={}, same framebuffer restarted={} | sizes: {}| passes ended by (file:line): {}",
+			s_passReasons[0], s_passReasons[1], s_passReasons[2], TopOf(s_passSizes, 6), TopOf(s_passEndSites, 8));
+		s_passEndSites.clear();
+		s_passSizes.clear();
+		s_passReasons[0] = s_passReasons[1] = s_passReasons[2] = 0;
+		return out;
+	}
 	std::atomic<uint64_t> drawBarriers{ 0 };
 	std::atomic<uint64_t> texDecodeNs{ 0 };
 	std::atomic<uint64_t> texUploadNs{ 0 };
@@ -1554,6 +1600,7 @@ namespace
 					s_drawStats.drawCount, s_drawStats.drawNs / 1000000, s_drawStats.streamoutDrawCount, s_drawStats.streamoutDrawNs / 1000000, s_drawStats.invalidPipelineCount);
 				cemuLog_log(LogType::Force, "RenderPasses(5s): render passes started={}, barriers between draws={}",
 					ClaudeDiag::renderPassBegins.exchange(0), ClaudeDiag::drawBarriers.exchange(0));
+				cemuLog_log(LogType::Force, "RenderPassDetails(5s): {}", ClaudeDiag::TakePassReport());
 				cemuLog_log(LogType::Force, "FrameStats(5s): frames presented={}, waiting for GPU={} ms ({} waits), waiting for next screen image={} ms, in present call={} ms",
 					ClaudeDiag::presentCount.exchange(0), ClaudeDiag::gpuFenceWaitNs.exchange(0) / 1000000, ClaudeDiag::gpuFenceWaitCount.exchange(0), ClaudeDiag::acquireWaitNs.exchange(0) / 1000000, ClaudeDiag::presentNs.exchange(0) / 1000000);
 				{
