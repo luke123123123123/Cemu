@@ -49,6 +49,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             ),
         )
         Toggle(
+            label = tr("DIAGNOSTIC: skip tiny render targets"),
+            description = tr("Only for a speed test: skips drawing into very small internal pictures (up to 128x128). Some small effects may be missing. TURN THIS OFF AGAIN afterwards. Takes effect for the next started game"),
+            initialCheckedState = NativeSettings::getSkipSmallTargets,
+            onCheckedChanged = NativeSettings::setSkipSmallTargets,
+        )
+        Toggle(
             label = tr("DIAGNOSTIC: draw nothing (black screen)"),
             description = tr("Only for a speed test: the game keeps running but nothing is drawn. TURN THIS OFF AGAIN afterwards. Takes effect for the next started game"),
             initialCheckedState = NativeSettings::getSkipAllDraws,

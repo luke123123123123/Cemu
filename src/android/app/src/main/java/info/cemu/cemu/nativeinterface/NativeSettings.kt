@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getSkipSmallTargets(): Boolean
+
+    @JvmStatic
+    external fun setSkipSmallTargets(value: Boolean)
+
+    @JvmStatic
     external fun getSkipAllDraws(): Boolean
 
     @JvmStatic

@@ -145,6 +145,7 @@ XMLConfigParser CemuConfig::Load(XMLConfigParser& parser)
 	async_compile = graphic.get("AsyncCompile", async_compile);
 	vk_skip_streamout = graphic.get("vkSkipStreamout", true);
 	vk_skip_all_draws = graphic.get("vkSkipAllDraws", false);
+	vk_skip_small_targets = graphic.get("vkSkipSmallTargets", false);
 	vk_accurate_barriers = graphic.get("vkAccurateBarriers", true); // this used to be "VulkanAccurateBarriers" but because we changed the default to true in 1.27.1 the option name had to be changed
 #if ENABLE_METAL
 	force_mesh_shaders = graphic.get("ForceMeshShaders", false);
@@ -386,6 +387,7 @@ XMLConfigParser CemuConfig::Save(XMLConfigParser& parser)
 	graphic.set("vkAccurateBarriers", vk_accurate_barriers);
 	graphic.set("vkSkipStreamout", vk_skip_streamout);
 	graphic.set("vkSkipAllDraws", vk_skip_all_draws);
+	graphic.set("vkSkipSmallTargets", vk_skip_small_targets);
 
 	auto overlay_node = graphic.set("Overlay");
 	overlay_node.set("Position", overlay.position);

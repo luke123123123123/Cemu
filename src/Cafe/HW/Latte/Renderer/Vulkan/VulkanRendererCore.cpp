@@ -1311,6 +1311,22 @@ void VulkanRenderer::draw_beginSequence()
 			break;
 	}
 
+	if (GetConfig().vk_skip_small_targets)
+	{
+		// diagnostic: skip draws into tiny render targets
+		LatteTextureView* claudeColor0 = LatteMRT::GetColorAttachment(0);
+		if (claudeColor0 && claudeColor0->baseTexture)
+		{
+			sint32 claudeW = 0, claudeH = 0;
+			claudeColor0->baseTexture->GetEffectiveSize(claudeW, claudeH, claudeColor0->firstMip);
+			if (claudeW <= 128 && claudeH <= 128)
+			{
+				m_state.drawSequenceSkip = true;
+				return;
+			}
+		}
+	}
+
 	// apply render target
 	LatteMRT::ApplyCurrentState();
 
