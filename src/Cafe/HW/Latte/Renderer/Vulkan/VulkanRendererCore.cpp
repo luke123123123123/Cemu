@@ -1565,6 +1565,22 @@ namespace ClaudeDiag
 			out += fmt::format("{}={} ", v[i].second, v[i].first);
 		return out;
 	}
+	static std::map<std::string, uint64_t> s_tinyDraws;
+	static uint64_t s_tinyDrawTotal = 0;
+	void RecordTinyDraw(const std::string& key)
+	{
+		std::lock_guard<std::mutex> lock(s_passMutex);
+		s_tinyDraws[key]++;
+		s_tinyDrawTotal++;
+	}
+	std::string TakeTinyReport()
+	{
+		std::lock_guard<std::mutex> lock(s_passMutex);
+		std::string out = fmt::format("draws into tiny targets={} | most common (vertex shader, pixel shader, vertices, instances, textures read): {}", s_tinyDrawTotal, TopOf(s_tinyDraws, 10));
+		s_tinyDraws.clear();
+		s_tinyDrawTotal = 0;
+		return out;
+	}
 	std::string TakePassReport()
 	{
 		std::lock_guard<std::mutex> lock(s_passMutex);
@@ -1572,6 +1588,7 @@ namespace ClaudeDiag
 			s_passReasons[0], s_passReasons[1], s_passReasons[2], TopOf(s_passSizes, 6), TopOf(s_passEndSites, 8));
 		out += fmt::format("\n    framebuffers [size, number of color buffers, bits per pixel of the first, depth]: {}", TopOf(s_passFbos, 10));
 		out += fmt::format("\n    most common switches: {}", TopOf(s_passTransitions, 10));
+		out += "\n    " + TakeTinyReport();
 		s_passFbos.clear();
 		s_passTransitions.clear();
 		s_passEndSites.clear();
@@ -1809,6 +1826,14 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 	}
 
 	draw_setRenderPass();
+
+	if (m_state.activeFBO)
+	{
+		VkExtent2D claudeExt = m_state.activeFBO->GetExtend();
+		if (claudeExt.width <= 128 && claudeExt.height <= 128)
+			ClaudeDiag::RecordTinyDraw(fmt::format("vs{:08x} ps{:08x} v{} i{} t{}", vertexShader ? (uint32)vertexShader->baseHash : 0, pixelShader ? (uint32)pixelShader->baseHash : 0, count, instanceCount,
+				pixelShader ? (int)pixelShader->textureUnitMask2.count() : 0));
+	}
 
 	if (m_state.currentPipeline != vkObjPipeline->GetPipeline())
 	{
