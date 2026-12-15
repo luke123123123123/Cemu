@@ -1527,14 +1527,18 @@ namespace
 	{
 		std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 		bool streamout;
-		explicit DrawStatsScope(bool isStreamout) : streamout(isStreamout) {}
+		bool counted;
+		explicit DrawStatsScope(bool isStreamout, bool countDraw = true) : streamout(isStreamout), counted(countDraw) {}
 		~DrawStatsScope()
 		{
 			auto now = std::chrono::steady_clock::now();
 			uint64 ns = (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count();
-			s_drawStats.drawCount++;
-			s_drawStats.drawNs += ns;
-			if (streamout)
+			if (counted)
+			{
+				s_drawStats.drawCount++;
+				s_drawStats.drawNs += ns;
+			}
+			if (counted && streamout)
 			{
 				s_drawStats.streamoutDrawCount++;
 				s_drawStats.streamoutDrawNs += ns;
@@ -1571,6 +1575,8 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 {
 	if (m_state.drawSequenceSkip)
 	{
+		// skipped draw: not counted, but still lets the 5-second statistics report run
+		DrawStatsScope skippedScope(false, false);
 		LatteGPUState.drawCallCounter++;
 		return;
 	}
