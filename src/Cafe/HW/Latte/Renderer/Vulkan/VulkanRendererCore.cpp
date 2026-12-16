@@ -1623,7 +1623,8 @@ namespace ClaudeMemo
 	struct RegRange { uint32 start; uint32 count; };
 	// state registers that influence rendering. Skipped on purpose: depth buffer registers (0xA000-0xA00F, no depth attachment is allowed here),
 	// and the buffer address registers (uniform/vertex blocks at 0xE250.., 0xE7E0.., 0xE8C0..), because the content of the buffers that are really used is hashed separately.
-	static const RegRange s_regRanges[2] = { { 0xA010, 0x3F0 }, { 0x2200, 0x100 } };
+	// Also skipped: shader interface registers (SQ_VTX_SEMANTIC 0xA0E0-0xA0FF, SPI_VS_OUT_ID/SPI_PS_INPUT_CNTL 0xA184-0xA1B0): the shader identity (base hash + aux hash) covers those.
+	static const RegRange s_regRanges[4] = { { 0xA010, 0xD0 }, { 0xA100, 0x84 }, { 0xA1B1, 0x24F }, { 0x2200, 0x100 } };
 	static std::map<uint32, uint64> s_regDiff;
 	static std::unordered_map<LatteTexture*, Entry> s_entries;
 	static bool s_pendingValid = false;
@@ -1845,6 +1846,7 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 	{
 		LatteDecompilerShader* sh = shaders[si];
 		hUni = HashU64(hUni, sh->baseHash);
+		hUni = HashU64(hUni, sh->auxHash);
 		hUni = HashU64(hUni, (uint64)sh->uniformMode);
 		if (sh->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_FULL_CFILE && sh->uniform.loc_uniformRegister >= 0)
 		{
@@ -1861,7 +1863,7 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 			for (const auto& bufferGroup : sh->list_remappedUniformEntries_bufferGroups)
 			{
 				MPTR physicalAddr = LatteGPUState.contextRegister[uniformBlockRegs[si] + bufferGroup.kcacheBankIdOffset / 4];
-				hUni = HashU64(hUni, physicalAddr);
+				hUni = HashU64(hUni, physicalAddr != MPTR_NULL ? 1 : 0); // the address itself is not part of the key, only the content
 				if (physicalAddr == MPTR_NULL)
 					continue;
 				const uint8* uniformBase = memory_base + physicalAddr;
