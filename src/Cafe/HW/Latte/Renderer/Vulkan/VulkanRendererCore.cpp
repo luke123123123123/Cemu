@@ -1183,7 +1183,6 @@ void VulkanRenderer::draw_setRenderPass()
 			sync_inputTexturesChanged();
 		return;
 	}
-	const int claudeBeginReason = (m_state.activeRenderpassFBO == nullptr) ? 0 : (m_state.activeRenderpassFBO != fboVk ? 1 : 2);
 	draw_endRenderPass();
 	if (m_state.descriptorSetsChanged)
 		sync_inputTexturesChanged();
@@ -1220,18 +1219,12 @@ void VulkanRenderer::draw_setRenderPass()
 
 	performanceMonitor.vk.numBeginRenderpassPerFrame.increment();
 	ClaudeDiag::renderPassBegins++;
-	{
-		uint32 claudeBpp = (fboVk->colorBuffer[0].texture && fboVk->colorBuffer[0].texture->baseTexture) ? fboVk->colorBuffer[0].texture->baseTexture->GetBPP() : 0;
-		ClaudeDiag::RecordPassBegin(fboVk->GetExtend().width, fboVk->GetExtend().height, claudeBeginReason,
-			fmt::format("[{}x{} c{} {}bpp {}]", fboVk->GetExtend().width, fboVk->GetExtend().height, fboVk->calculateNumColorBuffers(), claudeBpp, fboVk->hasDepthBuffer() ? "depth" : "nodepth"));
-	}
 }
 
 void VulkanRenderer::draw_endRenderPass(std::source_location loc)
 {
 	if (!m_state.activeRenderpassFBO)
 		return;
-	ClaudeDiag::RecordPassEnd(loc.file_name(), loc.line());
 	if (m_featureControl.deviceExtensions.dynamic_rendering)
 		vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
 	else
@@ -1263,13 +1256,6 @@ void VulkanRenderer::draw_handleSpecialState5()
 void VulkanRenderer::draw_beginSequence()
 {
 	m_state.drawSequenceSkip = false;
-
-	if (GetConfig().vk_skip_all_draws)
-	{
-		// diagnostic: draw nothing at all
-		m_state.drawSequenceSkip = true;
-		return;
-	}
 
 	bool streamoutEnable = LatteGPUState.contextRegister[mmVGT_STRMOUT_EN] != 0;
 
@@ -1311,22 +1297,6 @@ void VulkanRenderer::draw_beginSequence()
 		LatteTexture_updateTextures();
 		if (!LatteGPUState.repeatTextureInitialization)
 			break;
-	}
-
-	if (GetConfig().vk_skip_small_targets)
-	{
-		// diagnostic: skip draws into tiny render targets
-		LatteTextureView* claudeColor0 = LatteMRT::GetColorAttachment(0);
-		if (claudeColor0 && claudeColor0->baseTexture)
-		{
-			sint32 claudeW = 0, claudeH = 0;
-			claudeColor0->baseTexture->GetEffectiveSize(claudeW, claudeH, claudeColor0->firstMip);
-			if (claudeW <= 128 && claudeH <= 128)
-			{
-				m_state.drawSequenceSkip = true;
-				return;
-			}
-		}
 	}
 
 	// apply render target
@@ -1532,71 +1502,6 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> presentNs{ 0 };
 	std::atomic<uint64_t> presentCount{ 0 };
 	std::atomic<uint64_t> renderPassBegins{ 0 };
-	static std::mutex s_passMutex;
-	static std::map<std::string, uint64_t> s_passEndSites;
-	static std::map<std::string, uint64_t> s_passSizes;
-	static uint64_t s_passReasons[3] = { 0, 0, 0 };
-	void RecordPassEnd(const char* file, unsigned line)
-	{
-		const char* base = strrchr(file, '/');
-		std::lock_guard<std::mutex> lock(s_passMutex);
-		s_passEndSites[fmt::format("{}:{}", base ? base + 1 : file, line)]++;
-	}
-	static std::map<std::string, uint64_t> s_passFbos;
-	static std::map<std::string, uint64_t> s_passTransitions;
-	static std::string s_lastFboDesc;
-	void RecordPassBegin(uint32_t width, uint32_t height, int reason, const std::string& description)
-	{
-		std::lock_guard<std::mutex> lock(s_passMutex);
-		s_passFbos[description]++;
-		if (!s_lastFboDesc.empty())
-			s_passTransitions[s_lastFboDesc + " -> " + description]++;
-		s_lastFboDesc = description;
-		s_passSizes[fmt::format("{}x{}", width, height)]++;
-		if (reason >= 0 && reason < 3)
-			s_passReasons[reason]++;
-	}
-	static std::string TopOf(std::map<std::string, uint64_t>& m, size_t n)
-	{
-		std::vector<std::pair<uint64_t, std::string>> v;
-		for (auto& kv : m)
-			v.emplace_back(kv.second, kv.first);
-		std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
-		std::string out;
-		for (size_t i = 0; i < v.size() && i < n; i++)
-			out += fmt::format("{}={} ", v[i].second, v[i].first);
-		return out;
-	}
-	static std::map<std::string, uint64_t> s_tinyDraws;
-	static uint64_t s_tinyDrawTotal = 0;
-	void RecordTinyDraw(const std::string& key)
-	{
-		std::lock_guard<std::mutex> lock(s_passMutex);
-		s_tinyDraws[key]++;
-		s_tinyDrawTotal++;
-	}
-	static std::string TakeTinyReportLocked() // caller must hold s_passMutex
-	{
-		std::string out = fmt::format("draws into tiny targets={} | most common (vertex shader, pixel shader, vertices, instances, textures read): {}", s_tinyDrawTotal, TopOf(s_tinyDraws, 10));
-		s_tinyDraws.clear();
-		s_tinyDrawTotal = 0;
-		return out;
-	}
-	std::string TakePassReport()
-	{
-		std::lock_guard<std::mutex> lock(s_passMutex);
-		std::string out = fmt::format("passes began: after pass ended elsewhere={}, different framebuffer={}, same framebuffer restarted={} | sizes: {}| passes ended by (file:line): {}",
-			s_passReasons[0], s_passReasons[1], s_passReasons[2], TopOf(s_passSizes, 6), TopOf(s_passEndSites, 8));
-		out += fmt::format("\n    framebuffers [size, number of color buffers, bits per pixel of the first, depth]: {}", TopOf(s_passFbos, 10));
-		out += fmt::format("\n    most common switches: {}", TopOf(s_passTransitions, 10));
-		out += "\n    " + TakeTinyReportLocked();
-		s_passFbos.clear();
-		s_passTransitions.clear();
-		s_passEndSites.clear();
-		s_passSizes.clear();
-		s_passReasons[0] = s_passReasons[1] = s_passReasons[2] = 0;
-		return out;
-	}
 	std::atomic<uint64_t> drawBarriers{ 0 };
 	std::atomic<uint64_t> texDecodeNs{ 0 };
 	std::atomic<uint64_t> texUploadNs{ 0 };
@@ -1617,15 +1522,12 @@ namespace ClaudeMemo
 	{
 		uint64 regs, uni, mem, tex;
 		uint64 targetCounter;
-		std::vector<uint32> snap;
-		std::vector<uint32> snapAddr;
 	};
 	struct RegRange { uint32 start; uint32 count; };
 	// state registers that influence rendering. Skipped on purpose: depth buffer registers (0xA000-0xA00F, no depth attachment is allowed here),
 	// and the buffer address registers (uniform/vertex blocks at 0xE250.., 0xE7E0.., 0xE8C0..), because the content of the buffers that are really used is hashed separately.
 	// Also skipped: shader interface registers (SQ_VTX_SEMANTIC 0xA0E0-0xA0FF, SPI_VS_OUT_ID/SPI_PS_INPUT_CNTL 0xA184-0xA1B0): the shader identity (base hash + aux hash) covers those.
 	static const RegRange s_regRanges[4] = { { 0xA010, 0xD0 }, { 0xA100, 0x84 }, { 0xA1B1, 0x24F }, { 0x2200, 0x100 } };
-	static std::map<uint32, uint64> s_regDiff;
 	static std::unordered_map<LatteTexture*, Entry> s_entries;
 	static bool s_pendingValid = false;
 	static LatteTexture* s_pendingTex = nullptr;
@@ -1662,16 +1564,6 @@ namespace ClaudeMemo
 		for (int i = 0; i < 8; i++)
 			if (s_inelig[i])
 				out += fmt::format(" {}={}", s_ineligNames[i], s_inelig[i]);
-		{
-			std::vector<std::pair<uint64, uint32>> v;
-			for (auto& kv : s_regDiff)
-				v.emplace_back(kv.second, kv.first);
-			std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
-			out += " | registers that differed (register=times):";
-			for (size_t i = 0; i < v.size() && i < 14; i++)
-				out += fmt::format(" 0x{:04x}={}", v[i].second, v[i].first);
-			s_regDiff.clear();
-		}
 		s_checked = s_hit = s_miss = 0;
 		s_missNew = s_missTarget = s_missRegs = s_missUni = s_missMem = s_missTex = 0;
 		for (auto& v : s_inelig)
@@ -1719,7 +1611,6 @@ namespace
 					s_drawStats.drawCount, s_drawStats.drawNs / 1000000, s_drawStats.streamoutDrawCount, s_drawStats.streamoutDrawNs / 1000000, s_drawStats.invalidPipelineCount);
 				cemuLog_log(LogType::Force, "RenderPasses(5s): render passes started={}, barriers between draws={}",
 					ClaudeDiag::renderPassBegins.exchange(0), ClaudeDiag::drawBarriers.exchange(0));
-				cemuLog_log(LogType::Force, "RenderPassDetails(5s): {}", ClaudeDiag::TakePassReport());
 				cemuLog_log(LogType::Force, "ReuseSmallPasses(5s): {}", ClaudeMemo::TakeReport());
 				cemuLog_log(LogType::Force, "FrameStats(5s): frames presented={}, waiting for GPU={} ms ({} waits), waiting for next screen image={} ms, in present call={} ms",
 					ClaudeDiag::presentCount.exchange(0), ClaudeDiag::gpuFenceWaitNs.exchange(0) / 1000000, ClaudeDiag::gpuFenceWaitCount.exchange(0), ClaudeDiag::acquireWaitNs.exchange(0) / 1000000, ClaudeDiag::presentNs.exchange(0) / 1000000);
@@ -1791,15 +1682,10 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 	}
 
 	// ---- state registers
-	Entry cur{ 0, 0, 0, 0, 0, {}, {} };
+	Entry cur{ 0, 0, 0, 0, 0 };
+	uint64 hRegs = 0x1234567;
 	for (const auto& r : s_regRanges)
-	{
-		for (uint32 k = 0; k < r.count; k++)
-		{
-			cur.snap.push_back(LatteGPUState.contextRegister[r.start + k]);
-			cur.snapAddr.push_back(r.start + k);
-		}
-	}
+		hRegs = HashWords(hRegs, LatteGPUState.contextRegister + r.start, r.count);
 	// registers of the texture units and samplers that the shaders really use
 	{
 		LatteDecompilerShader* texShaders[2] = { vs, ps };
@@ -1811,25 +1697,16 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 			{
 				const auto relUnit = sh->resourceMapping.getTextureUnitFromBindingPoint(i);
 				const uint32 resBase = ((si == 0) ? Latte::REGADDR::SQ_TEX_RESOURCE_WORD0_N_VS : Latte::REGADDR::SQ_TEX_RESOURCE_WORD0_N_PS) + relUnit * 7;
-				for (uint32 k = 0; k < 7; k++)
-				{
-					cur.snap.push_back(LatteGPUState.contextRegister[resBase + k]);
-					cur.snapAddr.push_back(resBase + k);
-				}
+				hRegs = HashWords(hRegs, LatteGPUState.contextRegister + resBase, 7);
 				uint32 samplerIndex = sh->textureUnitSamplerAssignment[relUnit];
 				if (samplerIndex != LATTE_DECOMPILER_SAMPLER_NONE)
 				{
 					samplerIndex += LatteDecompiler_getTextureSamplerBaseIndex(sh->shaderType);
-					for (uint32 k = 0; k < 3; k++)
-					{
-						cur.snap.push_back(LatteGPUState.contextRegister[Latte::REGADDR::SQ_TEX_SAMPLER_WORD0_0 + samplerIndex * 3 + k]);
-						cur.snapAddr.push_back(Latte::REGADDR::SQ_TEX_SAMPLER_WORD0_0 + samplerIndex * 3 + k);
-					}
+					hRegs = HashWords(hRegs, LatteGPUState.contextRegister + Latte::REGADDR::SQ_TEX_SAMPLER_WORD0_0 + samplerIndex * 3, 3);
 				}
 			}
 		}
 	}
-	uint64 hRegs = HashWords(0x1234567, cur.snap.data(), cur.snap.size());
 	hRegs = HashU64(hRegs, count);
 	hRegs = HashU64(hRegs, instanceCount);
 	hRegs = HashU64(hRegs, baseVertex);
@@ -1964,17 +1841,7 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		if (prev.targetCounter != target->lastWriteEventCounter)
 			s_missTarget++;
 		else if (prev.regs != cur.regs)
-		{
 			s_missRegs++;
-			if (prev.snap.size() != cur.snap.size())
-				s_regDiff[0xFFFF]++;
-			else
-			{
-				for (size_t idx = 0; idx < cur.snap.size(); idx++)
-					if (prev.snap[idx] != cur.snap[idx])
-						s_regDiff[cur.snapAddr[idx]]++;
-			}
-		}
 		else if (prev.uni != cur.uni)
 			s_missUni++;
 		else if (prev.mem != cur.mem)
@@ -2176,14 +2043,6 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 	}
 
 	draw_setRenderPass();
-
-	if (m_state.activeFBO)
-	{
-		VkExtent2D claudeExt = m_state.activeFBO->GetExtend();
-		if (claudeExt.width <= 128 && claudeExt.height <= 128)
-			ClaudeDiag::RecordTinyDraw(fmt::format("vs{:08x} ps{:08x} v{} i{} t{}", vertexShader ? (uint32)vertexShader->baseHash : 0, pixelShader ? (uint32)pixelShader->baseHash : 0, count, instanceCount,
-				pixelShader ? (int)pixelShader->textureUnitMask2.count() : 0));
-	}
 
 	if (m_state.currentPipeline != vkObjPipeline->GetPipeline())
 	{
