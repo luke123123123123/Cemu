@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getReuseSmallPasses(): Boolean
+
+    @JvmStatic
+    external fun setReuseSmallPasses(value: Boolean)
+
+    @JvmStatic
     external fun getSkipSmallTargets(): Boolean
 
     @JvmStatic

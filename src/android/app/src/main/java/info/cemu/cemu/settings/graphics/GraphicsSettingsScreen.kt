@@ -49,6 +49,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             ),
         )
         Toggle(
+            label = tr("Reuse identical small render passes (experimental)"),
+            description = tr("Skips small internal drawing steps whose input is exactly the same as the last time. Can speed up some games a lot. Turn off if graphics look wrong. Takes effect for the next started game"),
+            initialCheckedState = NativeSettings::getReuseSmallPasses,
+            onCheckedChanged = NativeSettings::setReuseSmallPasses,
+        )
+        Toggle(
             label = tr("DIAGNOSTIC: skip tiny render targets"),
             description = tr("Only for a speed test: skips drawing into very small internal pictures (up to 128x128). Some small effects may be missing. TURN THIS OFF AGAIN afterwards. Takes effect for the next started game"),
             initialCheckedState = NativeSettings::getSkipSmallTargets,

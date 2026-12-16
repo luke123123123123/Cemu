@@ -6,6 +6,8 @@
 #include <vector>
 #include <algorithm>
 #include <cstring>
+#include <unordered_map>
+#include <bit>
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.h"
@@ -1608,6 +1610,58 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> fsReadBytes{ 0 };
 }
 
+// Experimental: skip small render passes whose complete input is identical to the previous time the same target was drawn
+namespace ClaudeMemo
+{
+	struct Entry
+	{
+		uint64 regs, uni, mem, tex;
+		uint64 targetCounter;
+	};
+	static std::unordered_map<LatteTexture*, Entry> s_entries;
+	static bool s_pendingValid = false;
+	static LatteTexture* s_pendingTex = nullptr;
+	static Entry s_pendingEntry{};
+	static uint32 s_seqExecuted = 0;
+	static uint32 s_seqSkipped = 0;
+	static bool s_forceFirst = false;
+	// statistics (reset every report)
+	static uint64 s_checked = 0, s_hit = 0, s_miss = 0;
+	static uint64 s_missNew = 0, s_missTarget = 0, s_missRegs = 0, s_missUni = 0, s_missMem = 0, s_missTex = 0;
+	static uint64 s_inelig[8] = {};
+	static const char* const s_ineligNames[8] = { "not first draw", "depth/MRT", "streamout/GS", "remapped uniforms", "reads own target", "buffer too large", "no shader", "other" };
+
+	static inline uint64 HashWords(uint64 h, const uint32* p, size_t n)
+	{
+		for (size_t i = 0; i < n; i++)
+		{
+			h ^= p[i];
+			h *= 0x100000001b3ULL;
+			h = std::rotl<uint64>(h, 13);
+		}
+		return h;
+	}
+	static inline uint64 HashU64(uint64 h, uint64 v)
+	{
+		h ^= v;
+		h *= 0x100000001b3ULL;
+		return std::rotl<uint64>(h, 13);
+	}
+	static std::string TakeReport()
+	{
+		std::string out = fmt::format("small passes checked={}, reused (skipped)={}, not reusable={} (first time={}, target changed={}, state regs changed={}, uniforms changed={}, vertex/index data changed={}, input textures changed={}) | not eligible:",
+			s_checked, s_hit, s_miss, s_missNew, s_missTarget, s_missRegs, s_missUni, s_missMem, s_missTex);
+		for (int i = 0; i < 8; i++)
+			if (s_inelig[i])
+				out += fmt::format(" {}={}", s_ineligNames[i], s_inelig[i]);
+		s_checked = s_hit = s_miss = 0;
+		s_missNew = s_missTarget = s_missRegs = s_missUni = s_missMem = s_missTex = 0;
+		for (auto& v : s_inelig)
+			v = 0;
+		return out;
+	}
+}
+
 namespace
 {
 	struct DrawStats
@@ -1672,6 +1726,199 @@ namespace
 	};
 }
 
+bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint32 baseInstance, uint32 instanceCount, uint32 count, MPTR indexDataMPTR, Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE indexType)
+{
+	using namespace ClaudeMemo;
+	LatteTextureView* color0 = LatteMRT::GetColorAttachment(0);
+	if (!color0 || !color0->baseTexture)
+		return false;
+	LatteTexture* target = color0->baseTexture;
+	sint32 tw = 0, th = 0;
+	target->GetEffectiveSize(tw, th, color0->firstMip);
+	if (tw > 128 || th > 128)
+		return false; // not a small pass
+	s_checked++;
+	if (!isFirst)
+	{
+		s_pendingValid = false;
+		s_entries.erase(target);
+		s_inelig[0]++;
+		return false;
+	}
+	for (uint32 i = 1; i < 8; i++)
+	{
+		if (LatteMRT::GetColorAttachment(i))
+		{
+			s_inelig[1]++;
+			return false;
+		}
+	}
+	if (LatteMRT::GetDepthAttachment())
+	{
+		s_inelig[1]++;
+		return false;
+	}
+	if (LatteGPUState.contextRegister[mmVGT_STRMOUT_EN] != 0 || LatteSHRC_GetActiveGeometryShader())
+	{
+		s_inelig[2]++;
+		return false;
+	}
+	LatteDecompilerShader* vs = LatteSHRC_GetActiveVertexShader();
+	LatteDecompilerShader* ps = LatteSHRC_GetActivePixelShader();
+	if (!vs || !ps)
+	{
+		s_inelig[6]++;
+		return false;
+	}
+	if (vs->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_REMAPPED || ps->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_REMAPPED)
+	{
+		s_inelig[3]++;
+		return false;
+	}
+
+	// ---- state registers
+	uint64 hRegs = 0x1234567;
+	hRegs = HashWords(hRegs, LatteGPUState.contextRegister + 0xA000, 0x400);
+	hRegs = HashWords(hRegs, LatteGPUState.contextRegister + 0x2200, 0x100);
+	hRegs = HashWords(hRegs, LatteGPUState.contextRegister + 0xE000, 0xE00);
+	hRegs = HashWords(hRegs, LatteGPUState.contextRegister + 0xF000, 0xA8);
+	hRegs = HashU64(hRegs, count);
+	hRegs = HashU64(hRegs, instanceCount);
+	hRegs = HashU64(hRegs, baseVertex);
+	hRegs = HashU64(hRegs, baseInstance);
+	hRegs = HashU64(hRegs, (uint64)indexType);
+
+	// ---- shaders and uniforms
+	uint64 hUni = 0x7654321;
+	uint64 hMem = 0x1111111;
+	uint32 memBudget = 16 * 1024;
+	LatteDecompilerShader* shaders[2] = { vs, ps };
+	const uint32 uniformBlockRegs[2] = { mmSQ_VTX_UNIFORM_BLOCK_START, mmSQ_PS_UNIFORM_BLOCK_START };
+	for (int si = 0; si < 2; si++)
+	{
+		LatteDecompilerShader* sh = shaders[si];
+		hUni = HashU64(hUni, sh->baseHash);
+		hUni = HashU64(hUni, (uint64)sh->uniformMode);
+		if (sh->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_FULL_CFILE && sh->uniform.loc_uniformRegister >= 0)
+		{
+			const uint32 aluConst = (si == 0) ? 0x400 : 0;
+			hUni = HashWords(hUni, LatteGPUState.contextRegister + mmSQ_ALU_CONSTANT0_0 + aluConst, (size_t)sh->uniform.count_uniformRegister * 4);
+		}
+		else if (sh->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_FULL_CBANK)
+		{
+			for (const auto& buf : sh->list_quickBufferList)
+			{
+				const uint32 regBase = uniformBlockRegs[si] + buf.index * 7;
+				MPTR addr = LatteGPUState.contextRegister[regBase + 0];
+				uint32 size = std::min<uint32>(LatteGPUState.contextRegister[regBase + 1] + 1, buf.size);
+				if (addr == MPTR_NULL || size > memBudget)
+				{
+					s_inelig[5]++;
+					return false;
+				}
+				memBudget -= size;
+				hMem = HashWords(hMem, (const uint32*)memory_getPointerFromPhysicalOffset(addr), size / 4);
+			}
+		}
+	}
+
+	// ---- vertex data and index data
+	if (LatteFetchShader* fs = LatteSHRC_GetActiveFetchShader())
+	{
+		hUni = HashU64(hUni, fs->key);
+		for (auto& bufferGroup : fs->bufferGroups)
+		{
+			const uint32 regBase = mmSQ_VTX_ATTRIBUTE_BLOCK_START + bufferGroup.attributeBufferIndex * 7;
+			MPTR addr = LatteGPUState.contextRegister[regBase + 0];
+			uint32 size = LatteGPUState.contextRegister[regBase + 1] + 1;
+			if (addr == MPTR_NULL)
+				continue;
+			if (size > memBudget)
+			{
+				s_inelig[5]++;
+				return false;
+			}
+			memBudget -= size;
+			hMem = HashWords(hMem, (const uint32*)memory_getPointerFromPhysicalOffset(addr), size / 4);
+		}
+	}
+	if (indexType != Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE::AUTO && indexDataMPTR != MPTR_NULL)
+	{
+		const uint32 indexBytes = count * ((((uint32)indexType) & 1) ? 4 : 2);
+		if (indexBytes > memBudget)
+		{
+			s_inelig[5]++;
+			return false;
+		}
+		hMem = HashWords(hMem, (const uint32*)memory_getPointerFromVirtualOffset(indexDataMPTR), indexBytes / 4);
+	}
+
+	// ---- input textures
+	uint64 hTex = 0x2222222;
+	for (int si = 0; si < 2; si++)
+	{
+		LatteDecompilerShader* sh = shaders[si];
+		const sint32 textureCount = sh->resourceMapping.getTextureCount();
+		for (int i = 0; i < textureCount; ++i)
+		{
+			const auto relativeUnit = sh->resourceMapping.getTextureUnitFromBindingPoint(i);
+			uint32 hostUnit = relativeUnit + ((si == 0) ? LATTE_CEMU_VS_TEX_UNIT_BASE : LATTE_CEMU_PS_TEX_UNIT_BASE);
+			LatteTextureViewVk* view = m_state.boundTexture[hostUnit];
+			if (!view)
+			{
+				hTex = HashU64(hTex, 0xDEAD);
+				continue;
+			}
+			LatteTexture* base = view->baseTexture;
+			if (base == target)
+			{
+				s_inelig[4]++;
+				return false;
+			}
+			hTex = HashU64(hTex, (uint64)(uintptr_t)view);
+			hTex = HashU64(hTex, (uint64)(uintptr_t)base);
+			hTex = HashU64(hTex, base->lastWriteEventCounter);
+			hTex = HashU64(hTex, base->lastUpdateEventCounter);
+			hTex = HashU64(hTex, base->texDataHash2);
+			hTex = HashU64(hTex, base->reloadCount);
+			hTex = HashU64(hTex, (uint64)view->firstMip | ((uint64)view->firstSlice << 16));
+		}
+	}
+
+	Entry cur{ hRegs, hUni, hMem, hTex, 0 };
+	auto it = s_entries.find(target);
+	if (it != s_entries.end())
+	{
+		const Entry& prev = it->second;
+		if (prev.targetCounter != target->lastWriteEventCounter)
+			s_missTarget++;
+		else if (prev.regs != cur.regs)
+			s_missRegs++;
+		else if (prev.uni != cur.uni)
+			s_missUni++;
+		else if (prev.mem != cur.mem)
+			s_missMem++;
+		else if (prev.tex != cur.tex)
+			s_missTex++;
+		else
+		{
+			// identical input and the target has not been touched since: the result would be exactly the same
+			s_hit++;
+			return true;
+		}
+		s_miss++;
+	}
+	else
+	{
+		s_missNew++;
+		s_miss++;
+	}
+	s_pendingValid = true;
+	s_pendingTex = target;
+	s_pendingEntry = cur;
+	return false;
+}
+
 void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 instanceCount, uint32 count, MPTR indexDataMPTR, Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE indexType, bool isFirst)
 {
 	if (m_state.drawSequenceSkip)
@@ -1696,6 +1943,29 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 		LatteGPUState.drawCallCounter++;
 		return;
 	}
+
+	const bool claudeSequenceStart = isFirst;
+	if (claudeSequenceStart)
+	{
+		ClaudeMemo::s_seqExecuted = 0;
+		ClaudeMemo::s_seqSkipped = 0;
+		ClaudeMemo::s_pendingValid = false;
+		ClaudeMemo::s_forceFirst = false;
+	}
+	if (ClaudeMemo::s_forceFirst)
+	{
+		// a previous draw of this sequence was skipped, so the cached pipeline/descriptor state is stale
+		isFirst = true;
+		ClaudeMemo::s_forceFirst = false;
+	}
+	if (GetConfig().vk_reuse_small_passes && draw_claudeMemoCheck(claudeSequenceStart, baseVertex, baseInstance, instanceCount, count, indexDataMPTR, indexType))
+	{
+		ClaudeMemo::s_seqSkipped++;
+		ClaudeMemo::s_forceFirst = true;
+		LatteGPUState.drawCallCounter++;
+		return;
+	}
+	ClaudeMemo::s_seqExecuted++;
 
 	// prepare streamout
 	m_streamoutState.verticesPerInstance = count;
@@ -1983,8 +2253,18 @@ void VulkanRenderer::draw_endSequence()
 {
 	LatteDecompilerShader* pixelShader = LatteSHRC_GetActivePixelShader();
 	// post-drawcall logic
-	if (pixelShader)
+	const bool claudeAllReused = (ClaudeMemo::s_seqSkipped > 0 && ClaudeMemo::s_seqExecuted == 0);
+	if (pixelShader && !claudeAllReused)
 		LatteRenderTarget_trackUpdates();
+	if (ClaudeMemo::s_pendingValid && ClaudeMemo::s_pendingTex)
+	{
+		ClaudeMemo::s_pendingEntry.targetCounter = ClaudeMemo::s_pendingTex->lastWriteEventCounter;
+		ClaudeMemo::s_entries[ClaudeMemo::s_pendingTex] = ClaudeMemo::s_pendingEntry;
+	}
+	ClaudeMemo::s_pendingValid = false;
+	ClaudeMemo::s_seqExecuted = 0;
+	ClaudeMemo::s_seqSkipped = 0;
+	ClaudeMemo::s_forceFirst = false;
 	bool hasReadback = LatteTextureReadback_Update();
 	m_recordedDrawcalls++;
 	if (m_recordedDrawcalls >= m_submitThreshold || hasReadback)
