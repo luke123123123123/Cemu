@@ -1617,7 +1617,11 @@ namespace ClaudeMemo
 	{
 		uint64 regs, uni, mem, tex;
 		uint64 targetCounter;
+		std::vector<uint32> snap;
 	};
+	struct RegRange { uint32 start; uint32 count; };
+	static const RegRange s_regRanges[4] = { { 0xA000, 0x400 }, { 0x2200, 0x100 }, { 0xE000, 0xE00 }, { 0xF000, 0xA8 } };
+	static std::map<uint32, uint64> s_regDiff;
 	static std::unordered_map<LatteTexture*, Entry> s_entries;
 	static bool s_pendingValid = false;
 	static LatteTexture* s_pendingTex = nullptr;
@@ -1654,6 +1658,16 @@ namespace ClaudeMemo
 		for (int i = 0; i < 8; i++)
 			if (s_inelig[i])
 				out += fmt::format(" {}={}", s_ineligNames[i], s_inelig[i]);
+		{
+			std::vector<std::pair<uint64, uint32>> v;
+			for (auto& kv : s_regDiff)
+				v.emplace_back(kv.second, kv.first);
+			std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+			out += " | registers that differed (register=times):";
+			for (size_t i = 0; i < v.size() && i < 14; i++)
+				out += fmt::format(" 0x{:04x}={}", v[i].second, v[i].first);
+			s_regDiff.clear();
+		}
 		s_checked = s_hit = s_miss = 0;
 		s_missNew = s_missTarget = s_missRegs = s_missUni = s_missMem = s_missTex = 0;
 		for (auto& v : s_inelig)
@@ -1899,7 +1913,9 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		}
 	}
 
-	Entry cur{ hRegs, hUni, hMem, hTex, 0 };
+	Entry cur{ hRegs, hUni, hMem, hTex, 0, {} };
+	for (const auto& r : s_regRanges)
+		cur.snap.insert(cur.snap.end(), LatteGPUState.contextRegister + r.start, LatteGPUState.contextRegister + r.start + r.count);
 	auto it = s_entries.find(target);
 	if (it != s_entries.end())
 	{
@@ -1907,7 +1923,16 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		if (prev.targetCounter != target->lastWriteEventCounter)
 			s_missTarget++;
 		else if (prev.regs != cur.regs)
+		{
 			s_missRegs++;
+			size_t idx = 0;
+			for (const auto& r : s_regRanges)
+			{
+				for (uint32 k = 0; k < r.count; k++, idx++)
+					if (prev.snap[idx] != cur.snap[idx])
+						s_regDiff[r.start + k]++;
+			}
+		}
 		else if (prev.uni != cur.uni)
 			s_missUni++;
 		else if (prev.mem != cur.mem)
