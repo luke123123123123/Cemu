@@ -147,6 +147,7 @@ XMLConfigParser CemuConfig::Load(XMLConfigParser& parser)
 	vk_skip_all_draws = graphic.get("vkSkipAllDraws", false);
 	vk_skip_small_targets = graphic.get("vkSkipSmallTargets", false);
 	vk_reuse_small_passes = graphic.get("vkReuseSmallPasses", true);
+	vk_astc_textures = graphic.get("vkAstcTextures", true);
 	vk_accurate_barriers = graphic.get("vkAccurateBarriers", true); // this used to be "VulkanAccurateBarriers" but because we changed the default to true in 1.27.1 the option name had to be changed
 #if ENABLE_METAL
 	force_mesh_shaders = graphic.get("ForceMeshShaders", false);
@@ -390,6 +391,7 @@ XMLConfigParser CemuConfig::Save(XMLConfigParser& parser)
 	graphic.set("vkSkipAllDraws", vk_skip_all_draws);
 	graphic.set("vkSkipSmallTargets", vk_skip_small_targets);
 	graphic.set("vkReuseSmallPasses", vk_reuse_small_passes);
+	graphic.set("vkAstcTextures", vk_astc_textures);
 
 	auto overlay_node = graphic.set("Overlay");
 	overlay_node.set("Position", overlay.position);

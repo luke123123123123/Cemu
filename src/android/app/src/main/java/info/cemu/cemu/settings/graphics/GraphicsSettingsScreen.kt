@@ -49,6 +49,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             ),
         )
         Toggle(
+            label = tr("Compact textures (ASTC, saves memory)"),
+            description = tr("Stores common game textures in a compact format that your GPU can read directly. Uses much less memory. Turn off if textures look wrong. Takes effect for the next started game"),
+            initialCheckedState = NativeSettings::getAstcTextures,
+            onCheckedChanged = NativeSettings::setAstcTextures,
+        )
+        Toggle(
             label = tr("Reuse identical small render passes (experimental)"),
             description = tr("Skips small internal drawing steps whose input is exactly the same as the last time. Can speed up some games a lot. Turn off if graphics look wrong. Takes effect for the next started game"),
             initialCheckedState = NativeSettings::getReuseSmallPasses,

@@ -1513,6 +1513,37 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> fsReadNs{ 0 };
 	std::atomic<uint64_t> fsReadCount{ 0 };
 	std::atomic<uint64_t> fsReadBytes{ 0 };
+
+	static std::mutex s_texFormatMutex;
+	static std::map<uint32_t, std::pair<uint64_t, uint64_t>> s_texFormats; // latte format -> (count, bytes)
+	void RecordTexFormat(uint32_t latteFormat, uint64_t bytes)
+	{
+		std::lock_guard<std::mutex> lock(s_texFormatMutex);
+		auto& e = s_texFormats[latteFormat];
+		e.first++;
+		e.second += bytes;
+	}
+	std::string TakeTexFormatReport()
+	{
+		std::lock_guard<std::mutex> lock(s_texFormatMutex);
+		std::string out;
+		for (auto& kv : s_texFormats)
+		{
+			const char* name = "";
+			switch (kv.first & 0x3F)
+			{
+			case 0x31: name = "BC1"; break;
+			case 0x32: name = "BC2"; break;
+			case 0x33: name = "BC3"; break;
+			case 0x34: name = "BC4"; break;
+			case 0x35: name = "BC5"; break;
+			default: break;
+			}
+			out += fmt::format(" 0x{:03x}{}{}{}={}x/{}MB", kv.first, name[0] ? "(" : "", name, name[0] ? ")" : "", kv.second.first, kv.second.second / (1024 * 1024));
+		}
+		s_texFormats.clear();
+		return out;
+	}
 }
 
 // Experimental: skip small render passes whose complete input is identical to the previous time the same target was drawn
@@ -1627,6 +1658,7 @@ namespace
 #endif
 				cemuLog_log(LogType::Force, "TextureStats(5s): slices converted={}, converted data={} MB, cpu convert={} ms, upload call={} ms",
 					ClaudeDiag::texCount.exchange(0), ClaudeDiag::texBytes.exchange(0) / (1024 * 1024), ClaudeDiag::texDecodeNs.exchange(0) / 1000000, ClaudeDiag::texUploadNs.exchange(0) / 1000000);
+				cemuLog_log(LogType::Force, "TextureFormats(5s) (surface format = slices/converted MB):{}", ClaudeDiag::TakeTexFormatReport());
 				cemuLog_log(LogType::Force, "FileIO(5s): game file opens={} (not found: {}, {} ms), reads={} ({} MB, {} ms)",
 					ClaudeDiag::fsOpenCount.exchange(0), ClaudeDiag::fsOpenFailCount.exchange(0), ClaudeDiag::fsOpenNs.exchange(0) / 1000000,
 					ClaudeDiag::fsReadCount.exchange(0), ClaudeDiag::fsReadBytes.exchange(0) / (1024 * 1024), ClaudeDiag::fsReadNs.exchange(0) / 1000000);

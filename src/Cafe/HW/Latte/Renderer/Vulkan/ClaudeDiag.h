@@ -39,8 +39,7 @@ namespace ClaudeDiag
 #include <string>
 namespace ClaudeDiag
 {
-	// render pass bookkeeping: who ends passes, why new passes start, and their sizes
-	void RecordPassEnd(const char* file, unsigned line);
-	void RecordPassBegin(uint32_t width, uint32_t height, int reason, const std::string& description); // reason: 0 = after pass ended elsewhere, 1 = different framebuffer, 2 = same framebuffer restarted
-	std::string TakePassReport(); // returns a summary and resets the counters
+	// converted texture data per Latte surface format (bytes uploaded to the GPU)
+	void RecordTexFormat(uint32_t latteFormat, uint64_t bytes);
+	std::string TakeTexFormatReport(); // returns a summary and resets the counters
 }

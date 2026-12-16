@@ -636,6 +636,7 @@ VulkanRenderer::VulkanRenderer()
 	deviceFeatures.occlusionQueryPrecise = m_featureControl.deviceFeatures.occlusion_query_precise;
 	deviceFeatures.depthClamp = m_featureControl.deviceFeatures.depth_clamp;
 	deviceFeatures.depthBiasClamp = VK_TRUE;
+	deviceFeatures.textureCompressionASTC_LDR = deviceFeatures2.features.textureCompressionASTC_LDR;
 
 	if (m_featureControl.deviceExtensions.pipeline_robustness)
 	{
@@ -652,7 +653,7 @@ VulkanRenderer::VulkanRenderer()
 		m_featureControl.mode.useTFEmulationViaSSBO = deviceFeatures.vertexPipelineStoresAndAtomics = m_featureControl.deviceFeatures.vertex_pipeline_stores_and_atomics;
 	}
 	cemuLog_log(LogType::Force, "Vulkan: stream-out via SSBO: {}, VK_EXT_transform_feedback: {}", m_featureControl.mode.useTFEmulationViaSSBO ? "yes" : "no", m_featureControl.deviceExtensions.transform_feedback ? "yes" : "no");
-	cemuLog_log(LogType::Force, "Settings: accurate barriers={}, skip stream-out draws={}, DIAGNOSTIC skip tiny targets={}, DIAGNOSTIC skip ALL draws={}, reuse small passes={}", GetConfig().vk_accurate_barriers.GetValue() ? "on" : "off", GetConfig().vk_skip_streamout.GetValue() ? "on" : "off", GetConfig().vk_skip_small_targets.GetValue() ? "ON" : "off", GetConfig().vk_skip_all_draws.GetValue() ? "ON (black screen!)" : "off", GetConfig().vk_reuse_small_passes.GetValue() ? "ON" : "off");
+	cemuLog_log(LogType::Force, "Settings: accurate barriers={}, skip stream-out draws={}, DIAGNOSTIC skip tiny targets={}, DIAGNOSTIC skip ALL draws={}, reuse small passes={}, ASTC for BC1 textures={}", GetConfig().vk_accurate_barriers.GetValue() ? "on" : "off", GetConfig().vk_skip_streamout.GetValue() ? "on" : "off", GetConfig().vk_skip_small_targets.GetValue() ? "ON" : "off", GetConfig().vk_skip_all_draws.GetValue() ? "ON (black screen!)" : "off", GetConfig().vk_reuse_small_passes.GetValue() ? "ON" : "off", GetConfig().vk_astc_textures.GetValue() ? "ON" : "off");
 
 	void* deviceExtensionFeatures = nullptr;
 
@@ -1964,6 +1965,18 @@ void VulkanRenderer::QueryAvailableFormats()
 		vkGetPhysicalDeviceFormatProperties(m_physicalDevice, format, &fmtProp);
 		return fmtProp.optimalTilingFeatures != 0;
 	};
+	{
+		auto isTextureFormatOk = [this](VkFormat format) -> bool {
+			VkFormatProperties fmtProp{};
+			vkGetPhysicalDeviceFormatProperties(m_physicalDevice, format, &fmtProp);
+			const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+			return (fmtProp.optimalTilingFeatures & needed) == needed;
+		};
+		VkPhysicalDeviceFeatures supportedFeatures{};
+		vkGetPhysicalDeviceFeatures(m_physicalDevice, &supportedFeatures);
+		m_supportedFormatInfo.fmt_astc4x4 = supportedFeatures.textureCompressionASTC_LDR && isTextureFormatOk(VK_FORMAT_ASTC_4x4_UNORM_BLOCK) && isTextureFormatOk(VK_FORMAT_ASTC_4x4_SRGB_BLOCK);
+		cemuLog_log(LogType::Force, "Vulkan: ASTC 4x4 textures usable: {}", m_supportedFormatInfo.fmt_astc4x4 ? "yes" : "no");
+	}
 	m_supportedFormatInfo.fmt_bc1 = isFormatOptimal(VK_FORMAT_BC1_RGBA_SRGB_BLOCK) && isFormatOptimal(VK_FORMAT_BC1_RGBA_UNORM_BLOCK);
 	m_supportedFormatInfo.fmt_bc2 = isFormatOptimal(VK_FORMAT_BC2_UNORM_BLOCK) && isFormatOptimal(VK_FORMAT_BC2_SRGB_BLOCK);
 	m_supportedFormatInfo.fmt_bc3 = isFormatOptimal(VK_FORMAT_BC3_UNORM_BLOCK) && isFormatOptimal(VK_FORMAT_BC3_SRGB_BLOCK);
@@ -2714,6 +2727,11 @@ void VulkanRenderer::GetTextureFormatInfoVK(Latte::E_GX2SURFFMT format, bool isD
 				formatInfoOut->vkImageFormat = VK_FORMAT_BC1_RGBA_SRGB_BLOCK; // todo - verify
 				formatInfoOut->decoder = TextureDecoder_BC1::getInstance();
 			}
+			else if (m_supportedFormatInfo.fmt_astc4x4 && GetConfig().vk_astc_textures)
+			{
+				formatInfoOut->vkImageFormat = VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+				formatInfoOut->decoder = TextureDecoder_BC1_To_ASTC4x4::getInstance();
+			}
 			else
 			{
 				formatInfoOut->vkImageFormat = VK_FORMAT_R8G8B8A8_SRGB;
@@ -2725,6 +2743,11 @@ void VulkanRenderer::GetTextureFormatInfoVK(Latte::E_GX2SURFFMT format, bool isD
 			{
 				formatInfoOut->vkImageFormat = VK_FORMAT_BC1_RGBA_UNORM_BLOCK; // todo - verify
 				formatInfoOut->decoder = TextureDecoder_BC1::getInstance();
+			}
+			else if (m_supportedFormatInfo.fmt_astc4x4 && GetConfig().vk_astc_textures)
+			{
+				formatInfoOut->vkImageFormat = VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+				formatInfoOut->decoder = TextureDecoder_BC1_To_ASTC4x4::getInstance();
 			}
 			else
 			{

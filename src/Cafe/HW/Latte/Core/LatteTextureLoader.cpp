@@ -649,6 +649,7 @@ void LatteTextureLoader_UpdateTextureSliceData(LatteTexture* tex, uint32 sliceIn
 	}
 	ClaudeDiag::texCount++;
 	ClaudeDiag::texBytes += imageSize;
+	ClaudeDiag::RecordTexFormat((uint32)format, imageSize);
 #ifdef BENCHMARK_TEXTURE_DECODING
 	QueryPerformanceCounter(&benchmark_end);
 	QueryPerformanceFrequency(&benchmark_freq);

@@ -461,6 +461,7 @@ struct CemuConfig
 	ConfigValue<float> userDisplayGamma { 2.2f }; // 0 = sRGB, >0 gamma
 
 	ConfigValue<bool> vk_accurate_barriers{ true };
+	ConfigValue<bool> vk_astc_textures{ true }; // use ASTC instead of RGBA8 for BC1 textures on GPUs without BC support
 	ConfigValue<bool> vk_reuse_small_passes{ true }; // experimental: skip tiny render passes whose inputs are identical to the previous time
 	ConfigValue<bool> vk_skip_small_targets{ false }; // diagnostic only: skips draws into tiny render targets (<= 128x128)
 	ConfigValue<bool> vk_skip_all_draws{ false }; // diagnostic only: skips ALL draws (black screen) to find out if the GPU is the bottleneck. Must be saved, because the emulation runs in a separate process on Android

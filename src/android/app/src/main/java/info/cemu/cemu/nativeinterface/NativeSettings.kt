@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getAstcTextures(): Boolean
+
+    @JvmStatic
+    external fun setAstcTextures(value: Boolean)
+
+    @JvmStatic
     external fun getReuseSmallPasses(): Boolean
 
     @JvmStatic

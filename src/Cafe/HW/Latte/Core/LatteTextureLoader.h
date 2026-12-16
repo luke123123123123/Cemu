@@ -39,6 +39,7 @@ struct LatteTextureLoaderCtx
 uint8* LatteTextureLoader_GetInput(LatteTextureLoaderCtx* textureLoader, sint32 x, sint32 y);
 
 #include "Cafe/HW/Latte/LatteAddrLib/AddrLibFastDecode.h"
+#include "Cafe/HW/Latte/Core/LatteTextureASTC.h"
 
 void decodeBC1Block(uint8* inputData, float* output4x4RGBA);
 void decodeBC2Block_UNORM(uint8* inputData, float* imageRGBA);
@@ -1677,6 +1678,45 @@ public:
 	void decode(LatteTextureLoaderCtx* textureLoader, uint8* outputData) override
 	{
 		optimizedDecodeLoops<uint64, 1, false, true>(textureLoader, outputData);
+	}
+
+	void decodePixelToRGBA(uint8* blockData, uint8* outputPixel, uint8 blockOffsetX, uint8 blockOffsetY) override
+	{
+		BC1_GetPixel(blockData, blockOffsetX, blockOffsetY, outputPixel);
+	}
+};
+
+// BC1 -> ASTC 4x4 (128 bit per 4x4 block). 4x less memory than BC1_To_R8G8B8A8, used on GPUs without BC but with ASTC
+class TextureDecoder_BC1_To_ASTC4x4 : public TextureDecoder, public SingletonClass<TextureDecoder_BC1_To_ASTC4x4>
+{
+public:
+	sint32 getBytesPerTexel(LatteTextureLoaderCtx* textureLoader) override
+	{
+		return 16;
+	}
+
+	sint32 getTexelCountX(LatteTextureLoaderCtx* textureLoader) override
+	{
+		return (textureLoader->width + 3) / 4;
+	}
+
+	sint32 getTexelCountY(LatteTextureLoaderCtx* textureLoader) override
+	{
+		return (textureLoader->height + 3) / 4;
+	}
+
+	void decode(LatteTextureLoaderCtx* textureLoader, uint8* outputData) override
+	{
+		// 1) untile the BC1 blocks (8 bytes each) into the first half of the output buffer
+		optimizedDecodeLoops<uint64, 1, false, true>(textureLoader, outputData);
+		// 2) expand each block to a 16 byte ASTC block in place, going backwards so no unread block is overwritten
+		const sint32 blockCount = getTexelCountX(textureLoader) * getTexelCountY(textureLoader);
+		for (sint32 i = blockCount - 1; i >= 0; i--)
+		{
+			uint8 bc1[8];
+			memcpy(bc1, outputData + (size_t)i * 8, 8);
+			LatteTextureASTC::BC1BlockToASTC4x4(bc1, outputData + (size_t)i * 16);
+		}
 	}
 
 	void decodePixelToRGBA(uint8* blockData, uint8* outputPixel, uint8 blockOffsetX, uint8 blockOffsetY) override
