@@ -1618,9 +1618,12 @@ namespace ClaudeMemo
 		uint64 regs, uni, mem, tex;
 		uint64 targetCounter;
 		std::vector<uint32> snap;
+		std::vector<uint32> snapAddr;
 	};
 	struct RegRange { uint32 start; uint32 count; };
-	static const RegRange s_regRanges[4] = { { 0xA000, 0x400 }, { 0x2200, 0x100 }, { 0xE000, 0xE00 }, { 0xF000, 0xA8 } };
+	// state registers that influence rendering. Skipped on purpose: depth buffer registers (0xA000-0xA00F, no depth attachment is allowed here),
+	// and the buffer address registers (uniform/vertex blocks at 0xE250.., 0xE7E0.., 0xE8C0..), because the content of the buffers that are really used is hashed separately.
+	static const RegRange s_regRanges[2] = { { 0xA010, 0x3F0 }, { 0x2200, 0x100 } };
 	static std::map<uint32, uint64> s_regDiff;
 	static std::unordered_map<LatteTexture*, Entry> s_entries;
 	static bool s_pendingValid = false;
@@ -1787,11 +1790,45 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 	}
 
 	// ---- state registers
-	uint64 hRegs = 0x1234567;
-	hRegs = HashWords(hRegs, LatteGPUState.contextRegister + 0xA000, 0x400);
-	hRegs = HashWords(hRegs, LatteGPUState.contextRegister + 0x2200, 0x100);
-	hRegs = HashWords(hRegs, LatteGPUState.contextRegister + 0xE000, 0xE00);
-	hRegs = HashWords(hRegs, LatteGPUState.contextRegister + 0xF000, 0xA8);
+	Entry cur{ 0, 0, 0, 0, 0, {}, {} };
+	for (const auto& r : s_regRanges)
+	{
+		for (uint32 k = 0; k < r.count; k++)
+		{
+			cur.snap.push_back(LatteGPUState.contextRegister[r.start + k]);
+			cur.snapAddr.push_back(r.start + k);
+		}
+	}
+	// registers of the texture units and samplers that the shaders really use
+	{
+		LatteDecompilerShader* texShaders[2] = { vs, ps };
+		for (int si = 0; si < 2; si++)
+		{
+			LatteDecompilerShader* sh = texShaders[si];
+			const sint32 texCount = sh->resourceMapping.getTextureCount();
+			for (int i = 0; i < texCount; ++i)
+			{
+				const auto relUnit = sh->resourceMapping.getTextureUnitFromBindingPoint(i);
+				const uint32 resBase = ((si == 0) ? Latte::REGADDR::SQ_TEX_RESOURCE_WORD0_N_VS : Latte::REGADDR::SQ_TEX_RESOURCE_WORD0_N_PS) + relUnit * 7;
+				for (uint32 k = 0; k < 7; k++)
+				{
+					cur.snap.push_back(LatteGPUState.contextRegister[resBase + k]);
+					cur.snapAddr.push_back(resBase + k);
+				}
+				uint32 samplerIndex = sh->textureUnitSamplerAssignment[relUnit];
+				if (samplerIndex != LATTE_DECOMPILER_SAMPLER_NONE)
+				{
+					samplerIndex += LatteDecompiler_getTextureSamplerBaseIndex(sh->shaderType);
+					for (uint32 k = 0; k < 3; k++)
+					{
+						cur.snap.push_back(LatteGPUState.contextRegister[Latte::REGADDR::SQ_TEX_SAMPLER_WORD0_0 + samplerIndex * 3 + k]);
+						cur.snapAddr.push_back(Latte::REGADDR::SQ_TEX_SAMPLER_WORD0_0 + samplerIndex * 3 + k);
+					}
+				}
+			}
+		}
+	}
+	uint64 hRegs = HashWords(0x1234567, cur.snap.data(), cur.snap.size());
 	hRegs = HashU64(hRegs, count);
 	hRegs = HashU64(hRegs, instanceCount);
 	hRegs = HashU64(hRegs, baseVertex);
@@ -1859,6 +1896,7 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 			const uint32 regBase = mmSQ_VTX_ATTRIBUTE_BLOCK_START + bufferGroup.attributeBufferIndex * 7;
 			MPTR addr = LatteGPUState.contextRegister[regBase + 0];
 			uint32 size = LatteGPUState.contextRegister[regBase + 1] + 1;
+			hUni = HashWords(hUni, LatteGPUState.contextRegister + regBase + 2, 5); // stride/format words of the buffer resource
 			if (addr == MPTR_NULL)
 				continue;
 			if (size > memBudget)
@@ -1913,9 +1951,10 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		}
 	}
 
-	Entry cur{ hRegs, hUni, hMem, hTex, 0, {} };
-	for (const auto& r : s_regRanges)
-		cur.snap.insert(cur.snap.end(), LatteGPUState.contextRegister + r.start, LatteGPUState.contextRegister + r.start + r.count);
+	cur.regs = hRegs;
+	cur.uni = hUni;
+	cur.mem = hMem;
+	cur.tex = hTex;
 	auto it = s_entries.find(target);
 	if (it != s_entries.end())
 	{
@@ -1925,12 +1964,13 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		else if (prev.regs != cur.regs)
 		{
 			s_missRegs++;
-			size_t idx = 0;
-			for (const auto& r : s_regRanges)
+			if (prev.snap.size() != cur.snap.size())
+				s_regDiff[0xFFFF]++;
+			else
 			{
-				for (uint32 k = 0; k < r.count; k++, idx++)
+				for (size_t idx = 0; idx < cur.snap.size(); idx++)
 					if (prev.snap[idx] != cur.snap[idx])
-						s_regDiff[r.start + k]++;
+						s_regDiff[cur.snapAddr[idx]]++;
 			}
 		}
 		else if (prev.uni != cur.uni)
