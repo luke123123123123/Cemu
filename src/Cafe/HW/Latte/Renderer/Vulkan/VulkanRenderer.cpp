@@ -1972,9 +1972,10 @@ void VulkanRenderer::QueryAvailableFormats()
 			const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
 			return (fmtProp.optimalTilingFeatures & needed) == needed;
 		};
-		VkPhysicalDeviceFeatures supportedFeatures{};
-		vkGetPhysicalDeviceFeatures(m_physicalDevice, &supportedFeatures);
-		m_supportedFormatInfo.fmt_astc4x4 = supportedFeatures.textureCompressionASTC_LDR && isTextureFormatOk(VK_FORMAT_ASTC_4x4_UNORM_BLOCK) && isTextureFormatOk(VK_FORMAT_ASTC_4x4_SRGB_BLOCK);
+		VkPhysicalDeviceFeatures2 supportedFeatures2{};
+		supportedFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		vkGetPhysicalDeviceFeatures2(m_physicalDevice, &supportedFeatures2);
+		m_supportedFormatInfo.fmt_astc4x4 = supportedFeatures2.features.textureCompressionASTC_LDR && isTextureFormatOk(VK_FORMAT_ASTC_4x4_UNORM_BLOCK) && isTextureFormatOk(VK_FORMAT_ASTC_4x4_SRGB_BLOCK);
 		cemuLog_log(LogType::Force, "Vulkan: ASTC 4x4 textures usable: {}", m_supportedFormatInfo.fmt_astc4x4 ? "yes" : "no");
 	}
 	m_supportedFormatInfo.fmt_bc1 = isFormatOptimal(VK_FORMAT_BC1_RGBA_SRGB_BLOCK) && isFormatOptimal(VK_FORMAT_BC1_RGBA_UNORM_BLOCK);
