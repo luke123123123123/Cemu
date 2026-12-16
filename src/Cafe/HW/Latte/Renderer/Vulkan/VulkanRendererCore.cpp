@@ -1771,11 +1771,6 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		s_inelig[6]++;
 		return false;
 	}
-	if (vs->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_REMAPPED || ps->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_REMAPPED)
-	{
-		s_inelig[3]++;
-		return false;
-	}
 
 	// ---- state registers
 	uint64 hRegs = 0x1234567;
@@ -1804,6 +1799,24 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		{
 			const uint32 aluConst = (si == 0) ? 0x400 : 0;
 			hUni = HashWords(hUni, LatteGPUState.contextRegister + mmSQ_ALU_CONSTANT0_0 + aluConst, (size_t)sh->uniform.count_uniformRegister * 4);
+		}
+		else if (sh->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_REMAPPED)
+		{
+			// same sources as LatteBufferCache_LoadRemappedUniforms()
+			const uint32 aluConst = (si == 0) ? 0x400 : 0;
+			const uint32* aluConstBase = LatteGPUState.contextRegister + mmSQ_ALU_CONSTANT0_0 + aluConst;
+			for (const auto& it : sh->list_remappedUniformEntries_register)
+				hUni = HashWords(hUni, aluConstBase + it.indexOffset / 4, 4);
+			for (const auto& bufferGroup : sh->list_remappedUniformEntries_bufferGroups)
+			{
+				MPTR physicalAddr = LatteGPUState.contextRegister[uniformBlockRegs[si] + bufferGroup.kcacheBankIdOffset / 4];
+				hUni = HashU64(hUni, physicalAddr);
+				if (physicalAddr == MPTR_NULL)
+					continue;
+				const uint8* uniformBase = memory_base + physicalAddr;
+				for (const auto& it : bufferGroup.entries)
+					hMem = HashWords(hMem, (const uint32*)(uniformBase + it.indexOffset), 4);
+			}
 		}
 		else if (sh->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_FULL_CBANK)
 		{
