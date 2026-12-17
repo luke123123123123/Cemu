@@ -684,6 +684,17 @@ private:
 	std::vector<uint64> m_bcUseBits;
 	std::vector<uint32> m_bcUseDirtyWords;
 	std::vector<std::pair<uint32, uint32>> m_bcDrawReads; // buffer bindings of the draw that is currently being prepared
+	// GPU time per render pass (timestamp queries), for diagnostics
+	static constexpr uint32 kGpuTsMaxPasses = 512;
+	float m_gpuTsPeriod{};
+	int m_gpuTsState{ 0 }; // 0 = not initialized yet, 1 = enabled, -1 = not available
+	bool m_gpuTsPassOpen{};
+	std::array<VkQueryPool, kCommandBufferPoolSize> m_gpuTsPools{};
+	std::array<std::vector<uint64>, kCommandBufferPoolSize> m_gpuTsKeys{};
+	void gpuTs_init();
+	void gpuTs_passBegin(uint64 key);
+	void gpuTs_passEnd();
+	void gpuTs_collect(size_t cmdBufferIndex);
 	void bcUse_mark(uint32 offset, uint32 size);
 	bool bcUse_test(uint32 offset, uint32 size) const;
 	void bcUse_clear();

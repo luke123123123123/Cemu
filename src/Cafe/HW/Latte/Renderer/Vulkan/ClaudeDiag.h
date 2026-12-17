@@ -47,6 +47,8 @@ namespace ClaudeDiag
 	std::string TakeTexFormatReport(); // returns a summary and resets the counters
 
 	// render pass statistics per kind of render target (Latte thread only)
+	uint64_t MakeGroupKey(uint32_t width, uint32_t height, uint32_t colorCount, uint32_t bpp, bool hasDepth);
+	void AddGpuTime(uint64_t groupKey, uint64_t ns);
 	void NotePassBegin(uint32_t width, uint32_t height, uint32_t colorCount, uint32_t bpp, bool hasDepth);
 	void NoteDraw();
 	void NoteBarrier();

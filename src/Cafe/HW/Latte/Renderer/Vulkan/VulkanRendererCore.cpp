@@ -1194,6 +1194,10 @@ void VulkanRenderer::draw_setRenderPass()
 
 	sync_RenderPassLoadTextures(fboVk);
 
+	{
+		const uint32 claudeBpp = (fboVk->colorBuffer[0].texture && fboVk->colorBuffer[0].texture->baseTexture) ? fboVk->colorBuffer[0].texture->baseTexture->GetBPP() : 0;
+		gpuTs_passBegin(ClaudeDiag::MakeGroupKey(fboVk->GetExtend().width, fboVk->GetExtend().height, fboVk->calculateNumColorBuffers(), claudeBpp, fboVk->hasDepthBuffer()));
+	}
 	if (m_featureControl.deviceExtensions.dynamic_rendering)
 	{
 		vkCmdBeginRenderingKHR(m_state.currentCommandBuffer, fboVk->GetRenderingInfo());
@@ -1225,6 +1229,84 @@ void VulkanRenderer::draw_setRenderPass()
 		(fboVk->colorBuffer[0].texture && fboVk->colorBuffer[0].texture->baseTexture) ? fboVk->colorBuffer[0].texture->baseTexture->GetBPP() : 0, fboVk->hasDepthBuffer());
 }
 
+void VulkanRenderer::gpuTs_init()
+{
+	m_gpuTsState = -1;
+	if (m_gpuTsPeriod <= 0.0f || m_indices.graphicsFamily < 0)
+		return;
+	uint32 familyCount = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &familyCount, nullptr);
+	std::vector<VkQueueFamilyProperties> families(familyCount);
+	vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &familyCount, families.data());
+	if ((uint32)m_indices.graphicsFamily >= familyCount || families[m_indices.graphicsFamily].timestampValidBits < 32)
+	{
+		cemuLog_log(LogType::Force, "Vulkan: GPU timestamps not available on the graphics queue");
+		return;
+	}
+	m_gpuTsState = 1;
+	cemuLog_log(LogType::Force, "Vulkan: GPU time per render pass is measured (timestamp period {} ns, {} valid bits)", m_gpuTsPeriod, families[m_indices.graphicsFamily].timestampValidBits);
+}
+
+void VulkanRenderer::gpuTs_passBegin(uint64 key)
+{
+	m_gpuTsPassOpen = false;
+	if (m_gpuTsState == 0)
+		gpuTs_init();
+	if (m_gpuTsState != 1)
+		return;
+	const size_t idx = m_commandBufferIndex;
+	auto& keys = m_gpuTsKeys[idx];
+	if (keys.size() >= kGpuTsMaxPasses)
+		return;
+	if (m_gpuTsPools[idx] == VK_NULL_HANDLE)
+	{
+		VkQueryPoolCreateInfo info{};
+		info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+		info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+		info.queryCount = kGpuTsMaxPasses * 2;
+		if (vkCreateQueryPool(m_logicalDevice, &info, nullptr, &m_gpuTsPools[idx]) != VK_SUCCESS)
+		{
+			m_gpuTsPools[idx] = VK_NULL_HANDLE;
+			m_gpuTsState = -1;
+			return;
+		}
+	}
+	if (keys.empty())
+		vkCmdResetQueryPool(m_state.currentCommandBuffer, m_gpuTsPools[idx], 0, kGpuTsMaxPasses * 2);
+	const uint32 passIndex = (uint32)keys.size();
+	keys.push_back(key);
+	vkCmdWriteTimestamp(m_state.currentCommandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_gpuTsPools[idx], passIndex * 2);
+	m_gpuTsPassOpen = true;
+}
+
+void VulkanRenderer::gpuTs_passEnd()
+{
+	if (!m_gpuTsPassOpen)
+		return;
+	m_gpuTsPassOpen = false;
+	const size_t idx = m_commandBufferIndex;
+	const uint32 passIndex = (uint32)m_gpuTsKeys[idx].size() - 1;
+	vkCmdWriteTimestamp(m_state.currentCommandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_gpuTsPools[idx], passIndex * 2 + 1);
+}
+
+void VulkanRenderer::gpuTs_collect(size_t cmdBufferIndex)
+{
+	auto& keys = m_gpuTsKeys[cmdBufferIndex];
+	if (keys.empty() || m_gpuTsPools[cmdBufferIndex] == VK_NULL_HANDLE)
+		return;
+	std::vector<uint64> results(keys.size() * 2);
+	const VkResult r = vkGetQueryPoolResults(m_logicalDevice, m_gpuTsPools[cmdBufferIndex], 0, (uint32)results.size(), results.size() * sizeof(uint64), results.data(), sizeof(uint64), VK_QUERY_RESULT_64_BIT);
+	if (r == VK_SUCCESS)
+	{
+		for (size_t i = 0; i < keys.size(); i++)
+		{
+			if (results[i * 2 + 1] >= results[i * 2])
+				ClaudeDiag::AddGpuTime(keys[i], (uint64_t)((double)(results[i * 2 + 1] - results[i * 2]) * m_gpuTsPeriod));
+		}
+	}
+	keys.clear();
+}
+
 void VulkanRenderer::draw_endRenderPass(std::source_location loc)
 {
 	if (!m_state.activeRenderpassFBO)
@@ -1234,6 +1316,7 @@ void VulkanRenderer::draw_endRenderPass(std::source_location loc)
 		vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
 	else
 		vkCmdEndRenderPass(m_state.currentCommandBuffer);
+	gpuTs_passEnd();
 	sync_RenderPassStoreTextures(m_state.activeRenderpassFBO);
 	m_state.activeRenderpassFBO = nullptr;
 }
@@ -1717,13 +1800,23 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> fsReadCount{ 0 };
 	std::atomic<uint64_t> fsReadBytes{ 0 };
 
-	struct PassGroup { uint64_t passes = 0, draws = 0, barriers = 0; };
+	struct PassGroup { uint64_t passes = 0, draws = 0, barriers = 0, gpuNs = 0, gpuPasses = 0; };
 	static std::map<uint64_t, PassGroup> s_groups;
 	static PassGroup* s_curGroup = nullptr;
 	static std::map<std::pair<const char*, unsigned>, uint64_t> s_endSites;
+	uint64_t MakeGroupKey(uint32_t width, uint32_t height, uint32_t colorCount, uint32_t bpp, bool hasDepth)
+	{
+		return (uint64_t)(width & 0xFFFF) | ((uint64_t)(height & 0xFFFF) << 16) | ((uint64_t)(colorCount & 0xF) << 32) | ((uint64_t)(bpp & 0xFF) << 36) | ((uint64_t)(hasDepth ? 1 : 0) << 44);
+	}
+	void AddGpuTime(uint64_t groupKey, uint64_t ns)
+	{
+		PassGroup& g = s_groups[groupKey];
+		g.gpuNs += ns;
+		g.gpuPasses++;
+	}
 	void NotePassBegin(uint32_t width, uint32_t height, uint32_t colorCount, uint32_t bpp, bool hasDepth)
 	{
-		uint64_t key = (uint64_t)(width & 0xFFFF) | ((uint64_t)(height & 0xFFFF) << 16) | ((uint64_t)(colorCount & 0xF) << 32) | ((uint64_t)(bpp & 0xFF) << 36) | ((uint64_t)(hasDepth ? 1 : 0) << 44);
+		uint64_t key = MakeGroupKey(width, height, colorCount, bpp, hasDepth);
 		s_curGroup = &s_groups[key];
 		s_curGroup->passes++;
 	}
@@ -1743,16 +1836,20 @@ namespace ClaudeDiag
 	}
 	std::string TakeGroupReport()
 	{
-		std::vector<std::pair<uint64_t, uint64_t>> v; // (passes, key)
+		std::vector<std::pair<uint64_t, uint64_t>> v; // (gpu time or passes, key)
+		uint64_t totalGpuNs = 0;
 		for (auto& kv : s_groups)
-			v.emplace_back(kv.second.passes, kv.first);
+		{
+			v.emplace_back(kv.second.gpuNs ? kv.second.gpuNs : kv.second.passes, kv.first);
+			totalGpuNs += kv.second.gpuNs;
+		}
 		std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
-		std::string out;
-		for (size_t i = 0; i < v.size() && i < 12; i++)
+		std::string out = fmt::format("\n    total GPU time inside render passes: {:.0f} ms", totalGpuNs / 1e6);
+		for (size_t i = 0; i < v.size() && i < 14; i++)
 		{
 			const uint64_t key = v[i].second;
 			const PassGroup& g = s_groups[key];
-			out += fmt::format("\n    [{}x{} c{} {}bpp {}] passes={} draws={} barriers={}", key & 0xFFFF, (key >> 16) & 0xFFFF, (key >> 32) & 0xF, (key >> 36) & 0xFF, ((key >> 44) & 1) ? "depth" : "nodepth", g.passes, g.draws, g.barriers);
+			out += fmt::format("\n    [{}x{} c{} {}bpp {}] gpu={:.0f} ms ({} timed passes) | passes={} draws={} barriers={}", key & 0xFFFF, (key >> 16) & 0xFFFF, (key >> 32) & 0xF, (key >> 36) & 0xFF, ((key >> 44) & 1) ? "depth" : "nodepth", g.gpuNs / 1e6, g.gpuPasses, g.passes, g.draws, g.barriers);
 		}
 		std::vector<std::pair<uint64_t, std::pair<const char*, unsigned>>> e;
 		for (auto& kv : s_endSites)
