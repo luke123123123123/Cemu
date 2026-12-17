@@ -1614,7 +1614,9 @@ namespace ClaudeMemo
 	struct Entry
 	{
 		uint64 regs, uni, mem, tex;
-		uint64 targetCounter;
+		uint32 numTargets;
+		LatteTexture* targets[8]; // all color targets of the pass (targets[0] is the key)
+		uint64 targetCounters[8];
 	};
 	struct RegRange { uint32 start; uint32 count; };
 	// state registers that influence rendering. Skipped on purpose: depth buffer registers (0xA000-0xA00F, no depth attachment is allowed here),
@@ -1629,10 +1631,10 @@ namespace ClaudeMemo
 	static uint32 s_seqSkipped = 0;
 	static bool s_forceFirst = false;
 	// statistics (reset every report)
-	static uint64 s_checked = 0, s_hit = 0, s_miss = 0;
+	static uint64 s_checked = 0, s_hit = 0, s_miss = 0, s_mrtChecked = 0, s_mrtHit = 0;
 	static uint64 s_missNew = 0, s_missTarget = 0, s_missRegs = 0, s_missUni = 0, s_missMem = 0, s_missTex = 0;
 	static uint64 s_inelig[8] = {};
-	static const char* const s_ineligNames[8] = { "not first draw", "depth/MRT", "streamout/GS", "remapped uniforms", "reads own target", "buffer too large", "no shader", "other" };
+	static const char* const s_ineligNames[8] = { "not first draw", "depth or large extra target", "streamout/GS", "remapped uniforms", "reads own target", "buffer too large", "no shader", "other" };
 
 	static inline uint64 HashWords(uint64 h, const uint32* p, size_t n)
 	{
@@ -1652,12 +1654,12 @@ namespace ClaudeMemo
 	}
 	static std::string TakeReport()
 	{
-		std::string out = fmt::format("small passes checked={}, reused (skipped)={}, not reusable={} (first time={}, target changed={}, state regs changed={}, uniforms changed={}, vertex/index data changed={}, input textures changed={}) | not eligible:",
-			s_checked, s_hit, s_miss, s_missNew, s_missTarget, s_missRegs, s_missUni, s_missMem, s_missTex);
+		std::string out = fmt::format("small passes checked={} (with several outputs: {}), reused (skipped)={} (with several outputs: {}), not reusable={} (first time={}, target changed={}, state regs changed={}, uniforms changed={}, vertex/index data changed={}, input textures changed={}) | not eligible:",
+			s_checked, s_mrtChecked, s_hit, s_mrtHit, s_miss, s_missNew, s_missTarget, s_missRegs, s_missUni, s_missMem, s_missTex);
 		for (int i = 0; i < 8; i++)
 			if (s_inelig[i])
 				out += fmt::format(" {}={}", s_ineligNames[i], s_inelig[i]);
-		s_checked = s_hit = s_miss = 0;
+		s_checked = s_hit = s_miss = s_mrtChecked = s_mrtHit = 0;
 		s_missNew = s_missTarget = s_missRegs = s_missUni = s_missMem = s_missTex = 0;
 		for (auto& v : s_inelig)
 			v = 0;
@@ -1750,14 +1752,31 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		s_inelig[0]++;
 		return false;
 	}
+	// all color targets of the pass must be small too
+	LatteTexture* allTargets[8] = {};
+	uint32 numTargets = 0;
+	allTargets[numTargets++] = target;
 	for (uint32 i = 1; i < 8; i++)
 	{
-		if (LatteMRT::GetColorAttachment(i))
+		LatteTextureView* extraView = LatteMRT::GetColorAttachment(i);
+		if (!extraView)
+			continue;
+		sint32 ew = 0, eh = 0;
+		if (!extraView->baseTexture)
 		{
 			s_inelig[1]++;
 			return false;
 		}
+		extraView->baseTexture->GetEffectiveSize(ew, eh, extraView->firstMip);
+		if (ew > 128 || eh > 128)
+		{
+			s_inelig[1]++;
+			return false;
+		}
+		allTargets[numTargets++] = extraView->baseTexture;
 	}
+	if (numTargets > 1)
+		s_mrtChecked++;
 	if (LatteMRT::GetDepthAttachment())
 	{
 		s_inelig[1]++;
@@ -1777,7 +1796,7 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 	}
 
 	// ---- state registers
-	Entry cur{ 0, 0, 0, 0, 0 };
+	Entry cur{};
 	uint64 hRegs = 0x1234567;
 	for (const auto& r : s_regRanges)
 		hRegs = HashWords(hRegs, LatteGPUState.contextRegister + r.start, r.count);
@@ -1910,10 +1929,13 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 				continue;
 			}
 			LatteTexture* base = view->baseTexture;
-			if (base == target)
+			for (uint32 ti = 0; ti < numTargets; ti++)
 			{
-				s_inelig[4]++;
-				return false;
+				if (base == allTargets[ti])
+				{
+					s_inelig[4]++;
+					return false;
+				}
 			}
 			hTex = HashU64(hTex, (uint64)(uintptr_t)view);
 			hTex = HashU64(hTex, (uint64)(uintptr_t)base);
@@ -1933,7 +1955,10 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 	if (it != s_entries.end())
 	{
 		const Entry& prev = it->second;
-		if (prev.targetCounter != target->lastWriteEventCounter)
+		bool targetsTouched = (prev.numTargets != numTargets);
+		for (uint32 ti = 0; !targetsTouched && ti < numTargets; ti++)
+			targetsTouched = (prev.targets[ti] != allTargets[ti] || prev.targetCounters[ti] != allTargets[ti]->lastWriteEventCounter);
+		if (targetsTouched)
 			s_missTarget++;
 		else if (prev.regs != cur.regs)
 			s_missRegs++;
@@ -1947,6 +1972,8 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		{
 			// identical input and the target has not been touched since: the result would be exactly the same
 			s_hit++;
+			if (numTargets > 1)
+				s_mrtHit++;
 			return true;
 		}
 		s_miss++;
@@ -1956,6 +1983,9 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 		s_missNew++;
 		s_miss++;
 	}
+	cur.numTargets = numTargets;
+	for (uint32 ti = 0; ti < numTargets; ti++)
+		cur.targets[ti] = allTargets[ti];
 	s_pendingValid = true;
 	s_pendingTex = target;
 	s_pendingEntry = cur;
@@ -2295,7 +2325,8 @@ void VulkanRenderer::draw_endSequence()
 		LatteRenderTarget_trackUpdates();
 	if (ClaudeMemo::s_pendingValid && ClaudeMemo::s_pendingTex)
 	{
-		ClaudeMemo::s_pendingEntry.targetCounter = ClaudeMemo::s_pendingTex->lastWriteEventCounter;
+		for (uint32 ti = 0; ti < ClaudeMemo::s_pendingEntry.numTargets; ti++)
+			ClaudeMemo::s_pendingEntry.targetCounters[ti] = ClaudeMemo::s_pendingEntry.targets[ti]->lastWriteEventCounter;
 		ClaudeMemo::s_entries[ClaudeMemo::s_pendingTex] = ClaudeMemo::s_pendingEntry;
 	}
 	ClaudeMemo::s_pendingValid = false;
