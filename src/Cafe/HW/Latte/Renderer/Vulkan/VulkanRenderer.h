@@ -677,6 +677,17 @@ private:
 	std::array<size_t, kCommandBufferPoolSize> m_cmdBufferUniformRingbufIndices {}; // index in the uniform ringbuffer
 	std::array<VkFence, kCommandBufferPoolSize> m_cmd_buffer_fences;
 	std::array<VkCommandBuffer, kCommandBufferPoolSize> m_commandBuffers;
+	// companion command buffers that hold buffer cache uploads which can safely be executed before everything else in the main command buffer
+	std::array<VkCommandBuffer, kCommandBufferPoolSize> m_uploadCommandBuffers{};
+	bool m_uploadCmdActive{};
+	// tracks which parts of the buffer cache were used (read or written) by commands in the current command buffer. 1 bit per 256 bytes
+	std::vector<uint64> m_bcUseBits;
+	std::vector<uint32> m_bcUseDirtyWords;
+	std::vector<std::pair<uint32, uint32>> m_bcDrawReads; // buffer bindings of the draw that is currently being prepared
+	void bcUse_mark(uint32 offset, uint32 size);
+	bool bcUse_test(uint32 offset, uint32 size) const;
+	void bcUse_clear();
+	VkCommandBuffer uploadCmd_get();
 	std::array<VkSemaphore, kCommandBufferPoolSize> m_commandBufferSemaphores;
 
 	VkSemaphore GetLastSubmittedCmdBufferSemaphore()

@@ -1508,6 +1508,9 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> presentCount{ 0 };
 	std::atomic<uint64_t> renderPassBegins{ 0 };
 	std::atomic<uint64_t> drawBarriers{ 0 };
+	std::atomic<uint64_t> uploadHoisted{ 0 };
+	std::atomic<uint64_t> uploadInline{ 0 };
+	std::atomic<uint64_t> uploadHoistedBytes{ 0 };
 	std::atomic<uint64_t> texDecodeNs{ 0 };
 	std::atomic<uint64_t> texUploadNs{ 0 };
 	std::atomic<uint64_t> texCount{ 0 };
@@ -1699,8 +1702,8 @@ namespace
 			{
 				cemuLog_log(LogType::Force, "DrawStats(5s): draws={} (cpu {} ms), streamout draws={} (cpu {} ms), draws skipped for invalid pipeline={}",
 					s_drawStats.drawCount, s_drawStats.drawNs / 1000000, s_drawStats.streamoutDrawCount, s_drawStats.streamoutDrawNs / 1000000, s_drawStats.invalidPipelineCount);
-				cemuLog_log(LogType::Force, "RenderPasses(5s): render passes started={}, barriers between draws={}",
-					ClaudeDiag::renderPassBegins.exchange(0), ClaudeDiag::drawBarriers.exchange(0));
+				cemuLog_log(LogType::Force, "RenderPasses(5s): render passes started={}, barriers between draws={}, buffer uploads: before drawing={} ({} KB), in the middle of drawing (ends render pass)={}",
+					ClaudeDiag::renderPassBegins.exchange(0), ClaudeDiag::drawBarriers.exchange(0), ClaudeDiag::uploadHoisted.exchange(0), ClaudeDiag::uploadHoistedBytes.exchange(0) / 1024, ClaudeDiag::uploadInline.exchange(0));
 				cemuLog_log(LogType::Force, "ReuseSmallPasses(5s): {}", ClaudeMemo::TakeReport());
 				cemuLog_log(LogType::Force, "FrameStats(5s): frames presented={}, waiting for GPU={} ms ({} waits), waiting for next screen image={} ms, in present call={} ms",
 					ClaudeDiag::presentCount.exchange(0), ClaudeDiag::gpuFenceWaitNs.exchange(0) / 1000000, ClaudeDiag::gpuFenceWaitCount.exchange(0), ClaudeDiag::acquireWaitNs.exchange(0) / 1000000, ClaudeDiag::presentNs.exchange(0) / 1000000);
@@ -2076,6 +2079,7 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 	else
 	{
 		// synchronize vertex and uniform cache and update buffer bindings
+		m_bcDrawReads.clear();
 		LatteBufferCache_Sync(indexMin + baseVertex, indexMax + baseVertex, baseInstance, instanceCount);
 	}
 

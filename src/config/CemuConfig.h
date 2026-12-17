@@ -461,6 +461,7 @@ struct CemuConfig
 	ConfigValue<float> userDisplayGamma { 2.2f }; // 0 = sRGB, >0 gamma
 
 	ConfigValue<bool> vk_accurate_barriers{ true };
+	ConfigValue<bool> vk_hoist_uploads{ true }; // do buffer uploads in a separate command buffer before the draws when safe (avoids ending render passes)
 	ConfigValue<bool> vk_astc_textures{ true }; // use ASTC instead of RGBA8 for BC1 textures on GPUs without BC support
 	ConfigValue<bool> vk_reuse_small_passes{ true }; // experimental: skip tiny render passes whose inputs are identical to the previous time
 	ConfigValue<bool> vk_skip_small_targets{ false }; // diagnostic only: skips draws into tiny render targets (<= 128x128)

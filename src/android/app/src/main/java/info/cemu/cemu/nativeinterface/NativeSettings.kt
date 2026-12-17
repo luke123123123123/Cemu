@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getHoistUploads(): Boolean
+
+    @JvmStatic
+    external fun setHoistUploads(value: Boolean)
+
+    @JvmStatic
     external fun getAstcTextures(): Boolean
 
     @JvmStatic

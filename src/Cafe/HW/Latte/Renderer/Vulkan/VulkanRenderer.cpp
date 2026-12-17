@@ -653,7 +653,7 @@ VulkanRenderer::VulkanRenderer()
 		m_featureControl.mode.useTFEmulationViaSSBO = deviceFeatures.vertexPipelineStoresAndAtomics = m_featureControl.deviceFeatures.vertex_pipeline_stores_and_atomics;
 	}
 	cemuLog_log(LogType::Force, "Vulkan: stream-out via SSBO: {}, VK_EXT_transform_feedback: {}", m_featureControl.mode.useTFEmulationViaSSBO ? "yes" : "no", m_featureControl.deviceExtensions.transform_feedback ? "yes" : "no");
-	cemuLog_log(LogType::Force, "Settings: accurate barriers={}, skip stream-out draws={}, DIAGNOSTIC skip tiny targets={}, DIAGNOSTIC skip ALL draws={}, reuse small passes={}, ASTC for BC1 textures={}", GetConfig().vk_accurate_barriers.GetValue() ? "on" : "off", GetConfig().vk_skip_streamout.GetValue() ? "on" : "off", GetConfig().vk_skip_small_targets.GetValue() ? "ON" : "off", GetConfig().vk_skip_all_draws.GetValue() ? "ON (black screen!)" : "off", GetConfig().vk_reuse_small_passes.GetValue() ? "ON" : "off", GetConfig().vk_astc_textures.GetValue() ? "ON" : "off");
+	cemuLog_log(LogType::Force, "Settings: accurate barriers={}, skip stream-out draws={}, DIAGNOSTIC skip tiny targets={}, DIAGNOSTIC skip ALL draws={}, reuse small passes={}, ASTC for BC1 textures={}, hoist uploads={}", GetConfig().vk_accurate_barriers.GetValue() ? "on" : "off", GetConfig().vk_skip_streamout.GetValue() ? "on" : "off", GetConfig().vk_skip_small_targets.GetValue() ? "ON" : "off", GetConfig().vk_skip_all_draws.GetValue() ? "ON (black screen!)" : "off", GetConfig().vk_reuse_small_passes.GetValue() ? "ON" : "off", GetConfig().vk_astc_textures.GetValue() ? "ON" : "off", GetConfig().vk_hoist_uploads.GetValue() ? "ON" : "off");
 
 	void* deviceExtensionFeatures = nullptr;
 
@@ -1686,6 +1686,16 @@ void VulkanRenderer::CreateCommandBuffers()
 		throw std::runtime_error(fmt::format("Failed to allocate command buffers: {}", result));
 	}
 
+	{
+		VkCommandBufferAllocateInfo uploadAllocInfo = allocInfo;
+		uploadAllocInfo.commandBufferCount = (uint32_t)m_uploadCommandBuffers.size();
+		if (vkAllocateCommandBuffers(m_logicalDevice, &uploadAllocInfo, m_uploadCommandBuffers.data()) != VK_SUCCESS)
+		{
+			cemuLog_log(LogType::Force, "Failed to allocate upload command buffers, hoisting of uploads is disabled");
+			m_uploadCommandBuffers.fill(VK_NULL_HANDLE);
+		}
+	}
+
 	for (auto& semItr : m_commandBufferSemaphores)
 	{
 		VkSemaphoreCreateInfo info = {};
@@ -2220,10 +2230,27 @@ void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphor
 
 	vkEndCommandBuffer(m_state.currentCommandBuffer);
 
+	VkCommandBuffer submitCmdBuffers[2];
+	uint32 numSubmitCmdBuffers = 0;
+	if (m_uploadCmdActive)
+	{
+		// close the command buffer with the early uploads. It runs before the main command buffer
+		VkCommandBuffer uploadCmd = m_uploadCommandBuffers[m_commandBufferIndex];
+		VkMemoryBarrier uploadDoneBarrier{};
+		uploadDoneBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+		uploadDoneBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		uploadDoneBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+		vkCmdPipelineBarrier(uploadCmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &uploadDoneBarrier, 0, nullptr, 0, nullptr);
+		vkEndCommandBuffer(uploadCmd);
+		submitCmdBuffers[numSubmitCmdBuffers++] = uploadCmd;
+		m_uploadCmdActive = false;
+	}
+	submitCmdBuffers[numSubmitCmdBuffers++] = m_state.currentCommandBuffer;
+
 	VkSubmitInfo submitInfo = {};
 	submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-	submitInfo.commandBufferCount = 1;
-	submitInfo.pCommandBuffers = &m_state.currentCommandBuffer;
+	submitInfo.commandBufferCount = numSubmitCmdBuffers;
+	submitInfo.pCommandBuffers = submitCmdBuffers;
 
 	// signal current command buffer semaphore
 	VkSemaphore signalSemArray[2];
@@ -2290,6 +2317,11 @@ void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphor
 
 	// reset states which are bound to a command buffer
 	m_state.resetCommandBufferState();
+
+	// the new command buffer starts without any used buffer cache ranges, except for the buffers bound by the draw that is being prepared right now
+	bcUse_clear();
+	for (const auto& bind : m_bcDrawReads)
+		bcUse_mark(bind.first, bind.second);
 
 	occlusionQuery_notifyBeginCommandBuffer();
 
@@ -3945,6 +3977,8 @@ void VulkanRenderer::streamout_rendererFinishDrawcall()
 void VulkanRenderer::buffer_bindVertexBuffer(uint32 bufferIndex, uint32 offset, uint32 size)
 {
 	cemu_assert_debug(!m_useHostMemoryForCache);
+	bcUse_mark(offset, size);
+	m_bcDrawReads.emplace_back(offset, size);
 	if (m_state.currentVertexBinding[bufferIndex].offset == offset)
 		return;
 	cemu_assert_debug(bufferIndex < LATTE_MAX_VERTEX_BUFFERS);
@@ -3988,6 +4022,8 @@ void VulkanRenderer::buffer_bindUniformBuffer(LatteConst::ShaderType shaderType,
 {
 	cemu_assert_debug(!m_useHostMemoryForCache);
 	cemu_assert_debug(bufferIndex < 16);
+	bcUse_mark(offset, size);
+	m_bcDrawReads.emplace_back(offset, size);
 	switch (shaderType)
 	{
 	case LatteConst::ShaderType::Vertex:
@@ -4004,8 +4040,84 @@ void VulkanRenderer::buffer_bindUniformBuffer(LatteConst::ShaderType shaderType,
 	}
 }
 
+void VulkanRenderer::bcUse_mark(uint32 offset, uint32 size)
+{
+	if (size == 0 || m_bcUseBits.empty())
+		return;
+	const uint64 maxBit = (uint64)m_bcUseBits.size() * 64 - 1;
+	uint64 b = (uint64)offset >> 8;
+	uint64 last = std::min<uint64>(((uint64)offset + size - 1) >> 8, maxBit);
+	while (b <= last)
+	{
+		const uint64 w = b >> 6;
+		const uint32 bitStart = (uint32)(b & 63);
+		const uint32 bitEnd = ((last >> 6) == w) ? (uint32)(last & 63) : 63;
+		const uint64 mask = (bitEnd == 63 ? ~0ull : ((1ull << (bitEnd + 1)) - 1)) & (~0ull << bitStart);
+		if (m_bcUseBits[w] == 0)
+			m_bcUseDirtyWords.push_back((uint32)w);
+		m_bcUseBits[w] |= mask;
+		b = (w + 1) << 6;
+	}
+}
+
+// returns true if any part of the range was used (or if the range can't be tracked)
+bool VulkanRenderer::bcUse_test(uint32 offset, uint32 size) const
+{
+	if (size == 0)
+		return false;
+	if (m_bcUseBits.empty())
+		return true;
+	const uint64 maxBit = (uint64)m_bcUseBits.size() * 64 - 1;
+	uint64 b = (uint64)offset >> 8;
+	const uint64 lastUnclamped = ((uint64)offset + size - 1) >> 8;
+	if (lastUnclamped > maxBit)
+		return true;
+	const uint64 last = lastUnclamped;
+	while (b <= last)
+	{
+		const uint64 w = b >> 6;
+		const uint32 bitStart = (uint32)(b & 63);
+		const uint32 bitEnd = ((last >> 6) == w) ? (uint32)(last & 63) : 63;
+		const uint64 mask = (bitEnd == 63 ? ~0ull : ((1ull << (bitEnd + 1)) - 1)) & (~0ull << bitStart);
+		if (m_bcUseBits[w] & mask)
+			return true;
+		b = (w + 1) << 6;
+	}
+	return false;
+}
+
+void VulkanRenderer::bcUse_clear()
+{
+	for (uint32 w : m_bcUseDirtyWords)
+		m_bcUseBits[w] = 0;
+	m_bcUseDirtyWords.clear();
+}
+
+VkCommandBuffer VulkanRenderer::uploadCmd_get()
+{
+	VkCommandBuffer cmd = m_uploadCommandBuffers[m_commandBufferIndex];
+	if (!m_uploadCmdActive)
+	{
+		vkResetCommandBuffer(cmd, 0);
+		VkCommandBufferBeginInfo beginInfo{};
+		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+		beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+		vkBeginCommandBuffer(cmd, &beginInfo);
+		// wait until all previously submitted work is done with the buffer cache before we overwrite parts of it
+		VkMemoryBarrier startBarrier{};
+		startBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+		startBarrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+		startBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &startBarrier, 0, nullptr, 0, nullptr);
+		m_uploadCmdActive = true;
+	}
+	return cmd;
+}
+
 void VulkanRenderer::bufferCache_init(const sint32 bufferSize)
 {
+	m_bcUseBits.assign(((size_t)bufferSize >> 8) / 64 + 1, 0);
+	m_bcUseDirtyWords.clear();
 	m_importedMemBaseAddress = 0x10000000;
 	size_t hostAllocationSize = 0x40000000ull;
 	// todo - get size of allocation
@@ -4025,14 +4137,36 @@ void VulkanRenderer::bufferCache_init(const sint32 bufferSize)
 
 void VulkanRenderer::bufferCache_upload(uint8* buffer, sint32 size, uint32 bufferOffset)
 {
-	draw_endRenderPass();
-
 	VKRSynchronizedRingAllocator& vkMemAllocator = memoryManager->getStagingAllocator();
 
 	auto uploadResv = vkMemAllocator.AllocateBufferMemory(size, 256);
 	memcpy(uploadResv.memPtr, buffer, size);
 
 	vkMemAllocator.FlushReservation(uploadResv);
+
+	// If nothing recorded so far in this command buffer has used the destination range, we can do the copy at the very start of the
+	// command buffer instead of right here. That way the render pass doesn't have to be ended (which is expensive on tile based GPUs)
+	if (!m_useHostMemoryForCache && m_uploadCommandBuffers[m_commandBufferIndex] != VK_NULL_HANDLE && GetConfig().vk_hoist_uploads && !bcUse_test(bufferOffset, size))
+	{
+		VkCommandBuffer uploadCmd = uploadCmd_get();
+		VkBufferCopy hoistedRegion;
+		hoistedRegion.srcOffset = uploadResv.bufferOffset;
+		hoistedRegion.dstOffset = bufferOffset;
+		hoistedRegion.size = size;
+		vkCmdCopyBuffer(uploadCmd, uploadResv.vkBuffer, m_bufferCache, 1, &hoistedRegion);
+		// keep multiple early uploads in order
+		VkMemoryBarrier orderBarrier{};
+		orderBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+		orderBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		orderBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+		vkCmdPipelineBarrier(uploadCmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &orderBarrier, 0, nullptr, 0, nullptr);
+		ClaudeDiag::uploadHoisted++;
+		ClaudeDiag::uploadHoistedBytes += (uint64)size;
+		return;
+	}
+	ClaudeDiag::uploadInline++;
+	draw_endRenderPass();
+	bcUse_mark(bufferOffset, size);
 
 	barrier_bufferRange<ANY_TRANSFER | HOST_WRITE, ANY_TRANSFER,
 		BUFFER_SHADER_READ, TRANSFER_WRITE>(
@@ -4052,6 +4186,8 @@ void VulkanRenderer::bufferCache_copy(uint32 srcOffset, uint32 dstOffset, uint32
 {
 	cemu_assert_debug(!m_useHostMemoryForCache);
 	draw_endRenderPass();
+	bcUse_mark(srcOffset, size);
+	bcUse_mark(dstOffset, size);
 
 	barrier_sequentializeTransfer();
 
@@ -4080,6 +4216,7 @@ void VulkanRenderer::bufferCache_copyStreamoutToMainBuffer(uint32 srcOffset, uin
 	}
 	else
 		dstBuffer = m_bufferCache;
+	bcUse_mark(dstOffset, size);
 
 	barrier_bufferRange<BUFFER_SHADER_WRITE, TRANSFER_READ,
 		ANY_TRANSFER | BUFFER_SHADER_READ, TRANSFER_WRITE>(

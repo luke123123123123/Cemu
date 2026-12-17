@@ -13,6 +13,9 @@ namespace ClaudeDiag
 	extern std::atomic<uint64_t> presentCount;     // frames presented
 	extern std::atomic<uint64_t> renderPassBegins; // render passes started
 	extern std::atomic<uint64_t> drawBarriers;     // barriers between draws
+	extern std::atomic<uint64_t> uploadHoisted;    // buffer uploads done before the draws (no render pass break)
+	extern std::atomic<uint64_t> uploadInline;     // buffer uploads that had to end the render pass
+	extern std::atomic<uint64_t> uploadHoistedBytes;
 	extern std::atomic<uint64_t> texDecodeNs;      // time spent converting texture data on the CPU (untile + BC decode)
 	extern std::atomic<uint64_t> texUploadNs;      // time spent uploading converted textures to the GPU
 	extern std::atomic<uint64_t> texCount;         // number of texture slices converted
