@@ -1460,6 +1460,201 @@ static void ClaudeDiag_LogMemory()
 #endif
 
 #if defined(__linux__)
+#include <dlfcn.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
+#include <cxxabi.h>
+#include <thread>
+#include <atomic>
+#include <unordered_map>
+// Diagnostics: a very small sampling profiler. A helper thread interrupts the game threads every few milliseconds and records where they were
+// (the program counter and the return address). The report shows which functions the time is spent in.
+namespace ClaudeProf
+{
+	struct Sample { uint32_t slot; uint64_t pc; uint64_t lr; };
+	static constexpr uint32_t kMaxSamples = 32768;
+	static Sample s_samples[kMaxSamples];
+	static std::atomic<uint32_t> s_head{ 0 };
+	static constexpr int kMaxTargets = 8;
+	static std::atomic<int> s_targetTid[kMaxTargets];
+	static char s_targetName[kMaxTargets][24];
+	static std::atomic<bool> s_started{ false };
+	static const int kSignal = SIGRTMIN + 3;
+
+	static void Handler(int, siginfo_t*, void* ctx)
+	{
+		const int tid = (int)syscall(SYS_gettid);
+		int slot = -1;
+		for (int i = 0; i < kMaxTargets; i++)
+		{
+			if (s_targetTid[i].load(std::memory_order_relaxed) == tid)
+			{
+				slot = i;
+				break;
+			}
+		}
+		if (slot < 0)
+			return;
+		const uint32_t idx = s_head.fetch_add(1, std::memory_order_relaxed);
+		if (idx >= kMaxSamples)
+			return;
+		uint64_t pc = 0, lr = 0;
+#if defined(__aarch64__)
+		ucontext_t* uc = (ucontext_t*)ctx;
+		pc = uc->uc_mcontext.pc;
+		lr = uc->uc_mcontext.regs[30];
+#endif
+		s_samples[idx] = { (uint32_t)slot, pc, lr };
+	}
+
+	static void ScanTargets()
+	{
+		int found = 0;
+		DIR* dir = opendir("/proc/self/task");
+		if (!dir)
+			return;
+		int tids[kMaxTargets];
+		char names[kMaxTargets][24];
+		while (dirent* entry = readdir(dir))
+		{
+			int tid = atoi(entry->d_name);
+			if (tid <= 0 || found >= kMaxTargets)
+				continue;
+			char path[64];
+			snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
+			FILE* f = fopen(path, "r");
+			if (!f)
+				continue;
+			char name[32] = {};
+			if (fgets(name, sizeof(name), f))
+			{
+				name[strcspn(name, "\n")] = 0;
+				if (strncmp(name, "LatteThread", 11) == 0 || strncmp(name, "OSSched", 7) == 0)
+				{
+					tids[found] = tid;
+					snprintf(names[found], sizeof(names[found]), "%s", name);
+					found++;
+				}
+			}
+			fclose(f);
+		}
+		closedir(dir);
+		for (int i = 0; i < kMaxTargets; i++)
+		{
+			if (i < found)
+			{
+				snprintf(s_targetName[i], sizeof(s_targetName[i]), "%s", names[i]);
+				s_targetTid[i].store(tids[i]);
+			}
+			else
+				s_targetTid[i].store(0);
+		}
+	}
+
+	static void SamplerThread()
+	{
+		struct sigaction sa{};
+		sa.sa_sigaction = Handler;
+		sa.sa_flags = SA_SIGINFO | SA_RESTART;
+		sigemptyset(&sa.sa_mask);
+		sigaction(kSignal, &sa, nullptr);
+		const pid_t pid = getpid();
+		for (uint32_t iter = 0;; iter++)
+		{
+			if (iter % 300 == 0)
+				ScanTargets();
+			for (int i = 0; i < kMaxTargets; i++)
+			{
+				const int tid = s_targetTid[i].load();
+				if (tid > 0)
+					syscall(SYS_tgkill, pid, tid, kSignal);
+			}
+			struct timespec ts = { 0, 3 * 1000 * 1000 };
+			nanosleep(&ts, nullptr);
+		}
+	}
+
+	static std::string FuncName(uint64_t pc, std::unordered_map<uint64_t, std::string>& cache)
+	{
+		auto it = cache.find(pc);
+		if (it != cache.end())
+			return it->second;
+		std::string result;
+		Dl_info info{};
+		if (pc != 0 && dladdr((void*)pc, &info) && info.dli_fname)
+		{
+			if (info.dli_sname)
+			{
+				int status = 0;
+				char* dem = abi::__cxa_demangle(info.dli_sname, nullptr, nullptr, &status);
+				result = (status == 0 && dem) ? dem : info.dli_sname;
+				free(dem);
+			}
+			else
+			{
+				const char* base = strrchr(info.dli_fname, '/');
+				result = fmt::format("{}+0x{:x}", base ? base + 1 : info.dli_fname, ((pc - (uint64_t)info.dli_fbase) >> 6) << 6);
+			}
+		}
+		else
+			result = "(generated code)";
+		if (result.size() > 100)
+			result.resize(100);
+		cache[pc] = result;
+		return result;
+	}
+
+	static void LogReport()
+	{
+		if (!s_started.exchange(true))
+		{
+			std::thread(SamplerThread).detach();
+			return;
+		}
+		static std::vector<Sample> s_copy;
+		const uint32_t n = std::min<uint32_t>(s_head.exchange(0), kMaxSamples);
+		s_copy.assign(s_samples, s_samples + n);
+		static std::unordered_map<uint64_t, std::string> s_cache;
+		struct PerThread { uint64_t total = 0; std::map<std::string, uint64_t> leaf; };
+		PerThread threads[kMaxTargets];
+		std::map<std::string, uint64_t> pairs;
+		for (const Sample& smp : s_copy)
+		{
+			if (smp.slot >= kMaxTargets)
+				continue;
+			const std::string leaf = FuncName(smp.pc, s_cache);
+			threads[smp.slot].total++;
+			threads[smp.slot].leaf[leaf]++;
+			if (leaf != "(generated code)")
+				pairs[fmt::format("{}  <-  {}", leaf, FuncName(smp.lr, s_cache))]++;
+		}
+		for (int i = 0; i < kMaxTargets; i++)
+		{
+			if (threads[i].total < 50)
+				continue;
+			std::vector<std::pair<uint64_t, std::string>> v;
+			for (auto& kv : threads[i].leaf)
+				v.emplace_back(kv.second, kv.first);
+			std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+			std::string out;
+			for (size_t k = 0; k < v.size() && k < 14; k++)
+				out += fmt::format("\n    {:4.1f}% {}", v[k].first * 100.0 / threads[i].total, v[k].second);
+			cemuLog_log(LogType::Force, "CpuSamples(5s) {} ({} samples):{}", s_targetName[i], threads[i].total, out);
+		}
+		std::vector<std::pair<uint64_t, std::string>> pv;
+		for (auto& kv : pairs)
+			pv.emplace_back(kv.second, kv.first);
+		std::sort(pv.begin(), pv.end(), [](auto& a, auto& b) { return a.first > b.first; });
+		std::string pout;
+		for (size_t k = 0; k < pv.size() && k < 14; k++)
+			pout += fmt::format("\n    {} samples: {}", pv[k].first, pv[k].second);
+		cemuLog_log(LogType::Force, "CpuSamples(5s) most common call pairs (all threads):{}", pout);
+	}
+}
+#endif
+
+#if defined(__linux__)
 // Diagnostics: current CPU clock per core (MHz) and a few temperatures, if the system lets the app read them
 static std::string ClaudeDiag_ReadSystemInfo()
 {
@@ -1725,6 +1920,7 @@ namespace
 				cemuLog_log(LogType::Force, "System: {}", ClaudeDiag_ReadSystemInfo());
 				ClaudeDiag_LogBusyThreads(std::chrono::duration<double>(now - s_drawStats.lastReport).count());
 				ClaudeDiag_LogMemory();
+				ClaudeProf::LogReport();
 #endif
 				cemuLog_log(LogType::Force, "TextureStats(5s): slices converted={}, converted data={} MB, cpu convert={} ms, upload call={} ms",
 					ClaudeDiag::texCount.exchange(0), ClaudeDiag::texBytes.exchange(0) / (1024 * 1024), ClaudeDiag::texDecodeNs.exchange(0) / 1000000, ClaudeDiag::texUploadNs.exchange(0) / 1000000);
