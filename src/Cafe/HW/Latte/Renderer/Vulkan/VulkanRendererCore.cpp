@@ -1624,6 +1624,10 @@ namespace ClaudeMemo
 	// Also skipped: shader interface registers (SQ_VTX_SEMANTIC 0xA0E0-0xA0FF, SPI_VS_OUT_ID/SPI_PS_INPUT_CNTL 0xA184-0xA1B0): the shader identity (base hash + aux hash) covers those.
 	static const RegRange s_regRanges[4] = { { 0xA010, 0xD0 }, { 0xA100, 0x84 }, { 0xA1B1, 0x24F }, { 0x2200, 0x100 } };
 	static std::unordered_map<LatteTexture*, Entry> s_entries;
+	// targets whose passes keep changing are not checked for a while (saves the cost of hashing everything every time)
+	struct Backoff { uint32 missStreak = 0; uint32 skipLeft = 0; };
+	static std::unordered_map<LatteTexture*, Backoff> s_backoff;
+	static uint64 s_backoffSkipped = 0;
 	static bool s_pendingValid = false;
 	static LatteTexture* s_pendingTex = nullptr;
 	static Entry s_pendingEntry{};
@@ -1659,6 +1663,8 @@ namespace ClaudeMemo
 		for (int i = 0; i < 8; i++)
 			if (s_inelig[i])
 				out += fmt::format(" {}={}", s_ineligNames[i], s_inelig[i]);
+		out += fmt::format(" | not checked (backoff)={}", s_backoffSkipped);
+		s_backoffSkipped = 0;
 		s_checked = s_hit = s_miss = s_mrtChecked = s_mrtHit = 0;
 		s_missNew = s_missTarget = s_missRegs = s_missUni = s_missMem = s_missTex = 0;
 		for (auto& v : s_inelig)
@@ -1745,6 +1751,14 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 	if (tw > 128 || th > 128)
 		return false; // not a small pass
 	s_checked++;
+	Backoff& backoff = s_backoff[target];
+	if (backoff.skipLeft > 0)
+	{
+		backoff.skipLeft--;
+		s_backoffSkipped++;
+		s_pendingValid = false;
+		return false;
+	}
 	if (!isFirst)
 	{
 		s_pendingValid = false;
@@ -1974,6 +1988,7 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 			s_hit++;
 			if (numTargets > 1)
 				s_mrtHit++;
+			backoff.missStreak = 0;
 			return true;
 		}
 		s_miss++;
@@ -1982,6 +1997,12 @@ bool VulkanRenderer::draw_claudeMemoCheck(bool isFirst, uint32 baseVertex, uint3
 	{
 		s_missNew++;
 		s_miss++;
+	}
+	if (++backoff.missStreak >= 30)
+	{
+		// this target has not been reusable 30 times in a row, so don't check it for the next 300 passes
+		backoff.missStreak = 0;
+		backoff.skipLeft = 300;
 	}
 	cur.numTargets = numTargets;
 	for (uint32 ti = 0; ti < numTargets; ti++)
