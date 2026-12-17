@@ -1044,6 +1044,7 @@ void VulkanRenderer::sync_inputTexturesChanged()
 
 		performanceMonitor.vk.numDrawBarriersPerFrame.increment();
 		ClaudeDiag::drawBarriers++;
+		ClaudeDiag::NoteBarrier();
 
 		m_state.currentFlushIndex++;
 	}
@@ -1095,6 +1096,7 @@ void VulkanRenderer::sync_RenderPassLoadTextures(CachedFBOVk* fboVk)
 
 		performanceMonitor.vk.numDrawBarriersPerFrame.increment();
 		ClaudeDiag::drawBarriers++;
+		ClaudeDiag::NoteBarrier();
 
 		m_state.currentFlushIndex++;
 	}
@@ -1219,12 +1221,15 @@ void VulkanRenderer::draw_setRenderPass()
 
 	performanceMonitor.vk.numBeginRenderpassPerFrame.increment();
 	ClaudeDiag::renderPassBegins++;
+	ClaudeDiag::NotePassBegin(fboVk->GetExtend().width, fboVk->GetExtend().height, fboVk->calculateNumColorBuffers(),
+		(fboVk->colorBuffer[0].texture && fboVk->colorBuffer[0].texture->baseTexture) ? fboVk->colorBuffer[0].texture->baseTexture->GetBPP() : 0, fboVk->hasDepthBuffer());
 }
 
 void VulkanRenderer::draw_endRenderPass(std::source_location loc)
 {
 	if (!m_state.activeRenderpassFBO)
 		return;
+	ClaudeDiag::NotePassEnd(loc.file_name(), loc.line());
 	if (m_featureControl.deviceExtensions.dynamic_rendering)
 		vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
 	else
@@ -1514,6 +1519,60 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> fsReadCount{ 0 };
 	std::atomic<uint64_t> fsReadBytes{ 0 };
 
+	struct PassGroup { uint64_t passes = 0, draws = 0, barriers = 0; };
+	static std::map<uint64_t, PassGroup> s_groups;
+	static PassGroup* s_curGroup = nullptr;
+	static std::map<std::pair<const char*, unsigned>, uint64_t> s_endSites;
+	void NotePassBegin(uint32_t width, uint32_t height, uint32_t colorCount, uint32_t bpp, bool hasDepth)
+	{
+		uint64_t key = (uint64_t)(width & 0xFFFF) | ((uint64_t)(height & 0xFFFF) << 16) | ((uint64_t)(colorCount & 0xF) << 32) | ((uint64_t)(bpp & 0xFF) << 36) | ((uint64_t)(hasDepth ? 1 : 0) << 44);
+		s_curGroup = &s_groups[key];
+		s_curGroup->passes++;
+	}
+	void NoteDraw()
+	{
+		if (s_curGroup)
+			s_curGroup->draws++;
+	}
+	void NoteBarrier()
+	{
+		if (s_curGroup)
+			s_curGroup->barriers++;
+	}
+	void NotePassEnd(const char* file, unsigned line)
+	{
+		s_endSites[{ file, line }]++;
+	}
+	std::string TakeGroupReport()
+	{
+		std::vector<std::pair<uint64_t, uint64_t>> v; // (passes, key)
+		for (auto& kv : s_groups)
+			v.emplace_back(kv.second.passes, kv.first);
+		std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+		std::string out;
+		for (size_t i = 0; i < v.size() && i < 12; i++)
+		{
+			const uint64_t key = v[i].second;
+			const PassGroup& g = s_groups[key];
+			out += fmt::format("\n    [{}x{} c{} {}bpp {}] passes={} draws={} barriers={}", key & 0xFFFF, (key >> 16) & 0xFFFF, (key >> 32) & 0xF, (key >> 36) & 0xFF, ((key >> 44) & 1) ? "depth" : "nodepth", g.passes, g.draws, g.barriers);
+		}
+		std::vector<std::pair<uint64_t, std::pair<const char*, unsigned>>> e;
+		for (auto& kv : s_endSites)
+			e.emplace_back(kv.second, kv.first);
+		std::sort(e.begin(), e.end(), [](auto& a, auto& b) { return a.first > b.first; });
+		out += "\n    passes ended by:";
+		for (size_t i = 0; i < e.size() && i < 8; i++)
+		{
+			const char* name = e[i].second.first;
+			const char* slash = strrchr(name, '/');
+			out += fmt::format(" {}:{}={}", slash ? slash + 1 : name, e[i].second.second, e[i].first);
+		}
+		s_groups.clear();
+		s_endSites.clear();
+		s_curGroup = nullptr;
+		return out;
+	}
+
 	static std::mutex s_texFormatMutex;
 	static std::map<uint32_t, std::pair<uint64_t, uint64_t>> s_texFormats; // latte format -> (count, bytes)
 	void RecordTexFormat(uint32_t latteFormat, uint64_t bytes)
@@ -1659,6 +1718,7 @@ namespace
 				cemuLog_log(LogType::Force, "TextureStats(5s): slices converted={}, converted data={} MB, cpu convert={} ms, upload call={} ms",
 					ClaudeDiag::texCount.exchange(0), ClaudeDiag::texBytes.exchange(0) / (1024 * 1024), ClaudeDiag::texDecodeNs.exchange(0) / 1000000, ClaudeDiag::texUploadNs.exchange(0) / 1000000);
 				cemuLog_log(LogType::Force, "TextureFormats(5s) (surface format = slices/converted MB):{}", ClaudeDiag::TakeTexFormatReport());
+				cemuLog_log(LogType::Force, "RenderTargetGroups(5s) (most passes first):{}", ClaudeDiag::TakeGroupReport());
 				cemuLog_log(LogType::Force, "FileIO(5s): game file opens={} (not found: {}, {} ms), reads={} ({} MB, {} ms)",
 					ClaudeDiag::fsOpenCount.exchange(0), ClaudeDiag::fsOpenFailCount.exchange(0), ClaudeDiag::fsOpenNs.exchange(0) / 1000000,
 					ClaudeDiag::fsReadCount.exchange(0), ClaudeDiag::fsReadBytes.exchange(0) / (1024 * 1024), ClaudeDiag::fsReadNs.exchange(0) / 1000000);
@@ -2075,6 +2135,7 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 	}
 
 	draw_setRenderPass();
+	ClaudeDiag::NoteDraw();
 
 	if (m_state.currentPipeline != vkObjPipeline->GetPipeline())
 	{

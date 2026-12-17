@@ -42,4 +42,11 @@ namespace ClaudeDiag
 	// converted texture data per Latte surface format (bytes uploaded to the GPU)
 	void RecordTexFormat(uint32_t latteFormat, uint64_t bytes);
 	std::string TakeTexFormatReport(); // returns a summary and resets the counters
+
+	// render pass statistics per kind of render target (Latte thread only)
+	void NotePassBegin(uint32_t width, uint32_t height, uint32_t colorCount, uint32_t bpp, bool hasDepth);
+	void NoteDraw();
+	void NoteBarrier();
+	void NotePassEnd(const char* file, unsigned line);
+	std::string TakeGroupReport(); // returns a summary and resets the counters
 }
