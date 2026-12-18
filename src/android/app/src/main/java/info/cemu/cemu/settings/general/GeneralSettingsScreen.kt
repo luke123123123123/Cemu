@@ -1,5 +1,9 @@
 package info.cemu.cemu.settings.general
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,6 +36,26 @@ fun GeneralSettingsScreen(
             label = tr("Add game path"),
             description = tr("Add the root directory of your game(s). It will scan all directories in it for games"),
             onClick = dropUnlessResumed { goToGamePathsSettings() },
+        )
+        Button(
+            label = tr("Fast game file access"),
+            description = if (Environment.isExternalStorageManager()) {
+                tr("ON: games are read directly from storage. Restart the game after changing this.")
+            } else {
+                tr("OFF: tap and allow \"All files access\" for this app to make loading faster (less stutter).")
+            },
+            onClick = {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:${context.packageName}"),
+                        )
+                    )
+                } catch (e: Exception) {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            },
         )
         SingleSelection(
             label = tr("Language"),

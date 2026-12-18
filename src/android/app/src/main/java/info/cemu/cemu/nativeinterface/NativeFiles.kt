@@ -94,6 +94,40 @@ object NativeFiles {
         return filesArray
     }
 
+    /**
+     * If the app has "all files access" and the uri points to a folder on shared storage, returns the plain
+     * file path of that folder so that the emulator can read it directly (much faster than going through
+     * the storage access framework). Otherwise returns null.
+     */
+    @Keep
+    @JvmStatic
+    fun toDirectPath(uri: String): String? {
+        try {
+            if (!android.os.Environment.isExternalStorageManager()) {
+                return null
+            }
+            val parsed = uri.fromNativePath()
+            if (parsed.authority != "com.android.externalstorage.documents") {
+                return null
+            }
+            val documentId = DocumentsContract.getDocumentId(parsed)
+            val colon = documentId.indexOf(':')
+            if (colon <= 0) {
+                return null
+            }
+            val volume = documentId.substring(0, colon)
+            val relative = documentId.substring(colon + 1)
+            val root = if (volume == "primary") "/storage/emulated/0" else "/storage/$volume"
+            val file = java.io.File(root, relative)
+            if (file.isDirectory && file.canRead() && (file.list()?.isNotEmpty() == true)) {
+                return file.absolutePath
+            }
+        } catch (e: Exception) {
+            Log.d("NativeFiles", "toDirectPath failed: ${e.message}")
+        }
+        return null
+    }
+
     @Keep
     @JvmStatic
     fun isDirectory(uri: String): Boolean {

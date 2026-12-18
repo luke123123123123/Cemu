@@ -10,6 +10,7 @@ namespace FilesystemAndroid
 		virtual bool IsDirectory(const fs::path& uri) = 0;
 		virtual bool IsFile(const fs::path& uri) = 0;
 		virtual bool Exists(const fs::path& uri) = 0;
+		virtual std::optional<fs::path> ToDirectPath(const fs::path& uri) = 0;
 	};
 
 	void SetFilesystemCallbacks(std::shared_ptr<FilesystemCallbacks> filesystemCallbacks);
@@ -23,6 +24,9 @@ namespace FilesystemAndroid
 	bool IsFile(const fs::path& uri);
 
 	bool Exists(const fs::path& uri);
+
+	// plain file path for a content uri folder if the app may access it directly (all files access), else nullopt
+	std::optional<fs::path> ToDirectPath(const fs::path& uri);
 
 	bool IsContentUri(std::string_view uri);
 

@@ -10,6 +10,7 @@ class AndroidFilesystemCallbacks : public FilesystemAndroid::FilesystemCallbacks
 	jmethodID m_isDirectoryMid;
 	jmethodID m_isFileMid;
 	jmethodID m_existsMid;
+	jmethodID m_toDirectPathMid;
 	JNIUtils::Scopedjclass m_fileUtilClass;
 
 	inline bool CallBooleanFunction(const std::filesystem::path& uri, jmethodID methodId)
@@ -34,4 +35,6 @@ class AndroidFilesystemCallbacks : public FilesystemAndroid::FilesystemCallbacks
 	bool IsFile(const std::filesystem::path& uri) override;
 
 	bool Exists(const std::filesystem::path& uri) override;
+
+	std::optional<std::filesystem::path> ToDirectPath(const std::filesystem::path& uri) override;
 };

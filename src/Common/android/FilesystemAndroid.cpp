@@ -49,6 +49,13 @@ bool Exists(const fs::path &uri)
     return false;
 }
 
+std::optional<fs::path> ToDirectPath(const fs::path &uri)
+{
+    if (g_filesystemCallbacks)
+        return g_filesystemCallbacks->ToDirectPath(uri);
+    return std::nullopt;
+}
+
 bool IsContentUri(std::string_view uri)
 {
     static constexpr auto content = "content://";

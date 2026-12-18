@@ -222,7 +222,15 @@ inline bool FSCDeviceHost_Mount(std::string_view mountPath, std::string_view hos
 {
 #if BOOST_PLAT_ANDROID
 	if (FilesystemAndroid::IsContentUri(hostTargetPath))
+	{
+		// with "all files access" the folder can be read directly, which is far faster than the storage access framework
+		if (auto directPath = FilesystemAndroid::ToDirectPath(_utf8ToPath(hostTargetPath)))
+		{
+			cemuLog_log(LogType::Force, "FSC: mounting {} directly from {} (fast file access)", mountPath, _pathToUtf8(*directPath));
+			return FSCDeviceHostFS_Mount(mountPath, _pathToUtf8(*directPath), priority);
+		}
 		return FSCDeviceAndroidSAF_Mount(mountPath, hostTargetPath, priority);
+	}
 #endif
 	return FSCDeviceHostFS_Mount(mountPath, hostTargetPath, priority);
 }
