@@ -188,7 +188,7 @@ namespace
 	bool SAFKnownMissing(const fs::path& path)
 	{
 		std::string full = _pathToUtf8(path);
-		if (!FilesystemAndroid::IsContentUri(full))
+		if (!FilesystemAndroid::IsContentUri(std::string_view(full)))
 			return false;
 		std::string name = _pathToUtf8(path.filename());
 		if (!IsSafeName(name))
