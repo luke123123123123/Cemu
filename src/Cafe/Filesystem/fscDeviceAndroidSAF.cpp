@@ -179,16 +179,27 @@ namespace
 		return s;
 	}
 
+	// requested names must be plain (no '%'): the listing returns URI-encoded names that we decode before comparing
 	bool IsSafeName(const std::string& n)
 	{
-		if (n.empty())
-			return false;
-		for (unsigned char c : n)
+		return !n.empty() && n.find('%') == std::string::npos;
+	}
+
+	std::string PercentDecode(const std::string& in)
+	{
+		std::string out;
+		out.reserve(in.size());
+		for (size_t i = 0; i < in.size(); i++)
 		{
-			if (!(isalnum(c) || c == '.' || c == '_' || c == '-'))
-				return false;
+			if (in[i] == '%' && i + 2 < in.size() && isxdigit((unsigned char)in[i + 1]) && isxdigit((unsigned char)in[i + 2]))
+			{
+				out.push_back((char)std::stoi(in.substr(i + 1, 2), nullptr, 16));
+				i += 2;
+			}
+			else
+				out.push_back(in[i]);
 		}
-		return true;
+		return out;
 	}
 
 	// caller holds the mutex
@@ -204,13 +215,13 @@ namespace
 		{
 			st->kind = DirState::Exists;
 			for (auto& f : listed)
-				st->names.insert(AsciiLower(_pathToUtf8(f.filename())));
+				st->names.insert(AsciiLower(PercentDecode(_pathToUtf8(f.filename()))));
 		}
 		else if (depth < 8 && dir.has_parent_path() && dir.parent_path() != dir)
 		{
 			// empty listing: either the directory is empty or it does not exist. Ask the parent.
 			auto ps = GetDirState(dir.parent_path(), depth + 1);
-			std::string name = _pathToUtf8(dir.filename());
+			std::string name = PercentDecode(_pathToUtf8(dir.filename()));
 			if (ps->kind == DirState::Missing)
 				st->kind = DirState::Missing;
 			else if (ps->kind == DirState::Exists && IsSafeName(name))
