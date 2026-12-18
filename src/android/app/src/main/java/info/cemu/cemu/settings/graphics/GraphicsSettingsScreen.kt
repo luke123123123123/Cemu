@@ -49,6 +49,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             ),
         )
         Toggle(
+            label = tr("Lighter GPU waits (experimental)"),
+            description = tr("Lets the GPU start preparing the next drawing step while it is still finishing the previous one. Can speed up some games. Turn off if graphics flicker or look wrong. Takes effect for the next started game"),
+            initialCheckedState = NativeSettings::getNarrowBarriers,
+            onCheckedChanged = NativeSettings::setNarrowBarriers,
+        )
+        Toggle(
             label = tr("Fewer render breaks (experimental)"),
             description = tr("Sends game data to the GPU before drawing instead of in the middle of it, so the GPU has to stop and restart less often. Can speed up some games. Turn off if graphics flicker or look wrong. Takes effect for the next started game"),
             initialCheckedState = NativeSettings::getHoistUploads,

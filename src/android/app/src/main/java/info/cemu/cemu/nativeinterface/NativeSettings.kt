@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getNarrowBarriers(): Boolean
+
+    @JvmStatic
+    external fun setNarrowBarriers(value: Boolean)
+
+    @JvmStatic
     external fun getHoistUploads(): Boolean
 
     @JvmStatic

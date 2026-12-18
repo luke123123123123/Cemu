@@ -987,6 +987,7 @@ VkDescriptorSetInfo* VulkanRenderer::draw_getOrCreateDescriptorSet(PipelineInfo*
 void VulkanRenderer::sync_inputTexturesChanged()
 {
 	bool writeFlushRequired = false;
+	bool vertexStageNeeded = false; // a vertex/geometry shader samples a texture that was just rendered to
 
 	if (m_state.activeVertexDS)
 	{
@@ -994,7 +995,10 @@ void VulkanRenderer::sync_inputTexturesChanged()
 		{
 			tex->m_vkFlushIndex_read = m_state.currentFlushIndex;
 			if (tex->m_vkFlushIndex_write == m_state.currentFlushIndex)
+			{
 				writeFlushRequired = true;
+				vertexStageNeeded = true;
+			}
 		}
 	}
 	if (m_state.activeGeometryDS)
@@ -1003,7 +1007,10 @@ void VulkanRenderer::sync_inputTexturesChanged()
 		{
 			tex->m_vkFlushIndex_read = m_state.currentFlushIndex;
 			if (tex->m_vkFlushIndex_write == m_state.currentFlushIndex)
+			{
 				writeFlushRequired = true;
+				vertexStageNeeded = true;
+			}
 		}
 	}
 	if (m_state.activePixelDS)
@@ -1040,6 +1047,11 @@ void VulkanRenderer::sync_inputTexturesChanged()
 		dstStage |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 		memoryBarrier.dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
 
+		// Tile based GPUs run the vertex work of the next pass while the fragment work of the previous pass is still running.
+		// A barrier that makes the vertex stage wait removes that overlap, so only do that when a vertex shader really reads the result.
+		if (GetConfig().vk_narrow_barriers && !vertexStageNeeded)
+			dstStage &= ~(VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT);
+
 		vkCmdPipelineBarrier(m_state.currentCommandBuffer, srcStage, dstStage, 0, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
 
 		performanceMonitor.vk.numDrawBarriersPerFrame.increment();
@@ -1052,6 +1064,7 @@ void VulkanRenderer::sync_inputTexturesChanged()
 
 void VulkanRenderer::sync_RenderPassLoadTextures(CachedFBOVk* fboVk)
 {
+	const bool vertexStageNeeded = false;
 	bool readFlushRequired = false;
 	// always called after draw_inputTexturesChanged()
 	for (auto& tex : fboVk->GetTextures())
@@ -1091,6 +1104,11 @@ void VulkanRenderer::sync_RenderPassLoadTextures(CachedFBOVk* fboVk)
 
 		dstStage |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 		memoryBarrier.dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+
+		// Tile based GPUs run the vertex work of the next pass while the fragment work of the previous pass is still running.
+		// A barrier that makes the vertex stage wait removes that overlap, so only do that when a vertex shader really reads the result.
+		if (GetConfig().vk_narrow_barriers && !vertexStageNeeded)
+			dstStage &= ~(VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT);
 
 		vkCmdPipelineBarrier(m_state.currentCommandBuffer, srcStage, dstStage, 0, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
 
