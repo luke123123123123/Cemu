@@ -4,6 +4,9 @@
 #include "Common/FileStream.h"
 #include "Common/android/FilesystemAndroid.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
 
 FSCVirtualFile_AndroidSAF::~FSCVirtualFile_AndroidSAF()
 {
@@ -154,6 +157,68 @@ bool FSCVirtualFile_AndroidSAF::fscDirNext(FSCDirEntry* dirEntry)
 	return true;
 }
 
+namespace
+{
+	// Android's storage access (SAF) is very slow when asked to open a file that does not exist (an exception
+	// is thrown per probe, ~30 ms each). The game probes many optional files, so we list each directory once
+	// and answer "does not exist" from memory.
+	std::mutex s_dirCacheMutex;
+	std::unordered_map<std::string, std::shared_ptr<std::unordered_set<std::string>>> s_dirCache; // value null = listing unusable
+
+	std::string AsciiLower(std::string s)
+	{
+		for (auto& c : s)
+			c = (char)tolower((unsigned char)c);
+		return s;
+	}
+
+	bool IsSafeName(const std::string& n)
+	{
+		if (n.empty())
+			return false;
+		for (unsigned char c : n)
+		{
+			if (!(isalnum(c) || c == '.' || c == '_' || c == '-'))
+				return false;
+		}
+		return true;
+	}
+
+	// returns true only if we are sure the file/dir does not exist
+	bool SAFKnownMissing(const fs::path& path)
+	{
+		std::string full = _pathToUtf8(path);
+		if (!FilesystemAndroid::IsContentUri(full))
+			return false;
+		std::string name = _pathToUtf8(path.filename());
+		if (!IsSafeName(name))
+			return false;
+		fs::path parent = path.parent_path();
+		std::string parentKey = _pathToUtf8(parent);
+		std::shared_ptr<std::unordered_set<std::string>> names;
+		{
+			std::lock_guard<std::mutex> lock(s_dirCacheMutex);
+			auto it = s_dirCache.find(parentKey);
+			if (it != s_dirCache.end())
+				names = it->second;
+			else
+			{
+				auto listed = FilesystemAndroid::ListFiles(parent);
+				if (!listed.empty())
+				{
+					names = std::make_shared<std::unordered_set<std::string>>();
+					for (auto& f : listed)
+						names->insert(AsciiLower(_pathToUtf8(f.filename())));
+				}
+				s_dirCache[parentKey] = names;
+			}
+		}
+		if (!names)
+			return false; // unknown or empty listing: use the normal slow path
+		return names->find(AsciiLower(name)) == names->end();
+	}
+}
+
 FSCVirtualFile* FSCVirtualFile_AndroidSAF::OpenFile(const fs::path& path, FSC_ACCESS_FLAG accessFlags, sint32& fscStatus)
 {
 	if (!HAS_FLAG(accessFlags, FSC_ACCESS_FLAG::OPEN_FILE) && !HAS_FLAG(accessFlags, FSC_ACCESS_FLAG::OPEN_DIR))
@@ -163,6 +228,12 @@ FSCVirtualFile* FSCVirtualFile_AndroidSAF::OpenFile(const fs::path& path, FSC_AC
 
 	ClaudeDiag::ScopedTimer claudeOpenTimer(ClaudeDiag::fsOpenNs);
 	ClaudeDiag::fsOpenCount++;
+	if (SAFKnownMissing(path))
+	{
+		fscStatus = FSC_STATUS_FILE_NOT_FOUND;
+		ClaudeDiag::fsOpenFailCount++;
+		return nullptr;
+	}
 	// attempt to open as file
 	if (HAS_FLAG(accessFlags, FSC_ACCESS_FLAG::OPEN_FILE))
 	{
