@@ -16,6 +16,9 @@ namespace ClaudeDiag
 	extern std::atomic<uint64_t> uploadHoisted;    // buffer uploads done before the draws (no render pass break)
 	extern std::atomic<uint64_t> uploadInline;     // buffer uploads that had to end the render pass
 	extern std::atomic<uint64_t> uploadHoistedBytes;
+	extern std::atomic<uint64_t> drawDoneCalls;    // GX2DrawDone() calls by the game
+	extern std::atomic<uint64_t> drawDoneSyncs;    // of which the GPU thread did a full wait
+	extern std::atomic<uint64_t> drawDoneSyncNs;   // time the GPU thread spent in those waits
 	extern std::atomic<uint64_t> texDecodeNs;      // time spent converting texture data on the CPU (untile + BC decode)
 	extern std::atomic<uint64_t> texUploadNs;      // time spent uploading converted textures to the GPU
 	extern std::atomic<uint64_t> texCount;         // number of texture slices converted

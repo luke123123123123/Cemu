@@ -8,6 +8,8 @@
 #include "GX2.h"
 #include "Cafe/HW/Latte/Renderer/Renderer.h"
 #include "config/ActiveSettings.h"
+#include "config/CemuConfig.h"
+#include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
 #include "util/helpers/ConcurrentQueue.h"
 
 namespace GX2
@@ -217,10 +219,13 @@ namespace GX2
 	bool GX2DrawDone()
 	{
 		// optional force full sync (texture readback and occlusion queries)
+		ClaudeDiag::drawDoneCalls++;
+		const bool isVulkan = g_renderer && g_renderer->GetType() == RendererAPI::Vulkan;
+		const bool skipSync = isVulkan && GetConfig().vk_skip_drawdone_sync; // experimental: don't make the GPU thread wait for the GPU here
 		bool forceFullSync = false;
-		if (g_renderer && g_renderer->GetType() == RendererAPI::Vulkan)
+		if (isVulkan && !skipSync)
 			forceFullSync = true;
-		if (forceFullSync || ActiveSettings::WaitForGX2DrawDoneEnabled())
+		if (forceFullSync || (!skipSync && ActiveSettings::WaitForGX2DrawDoneEnabled()))
 		{
 			GX2ReserveCmdSpace(2);
 			// write PM4 command

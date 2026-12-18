@@ -1807,6 +1807,9 @@ namespace ClaudeDiag
 	std::atomic<uint64_t> uploadHoisted{ 0 };
 	std::atomic<uint64_t> uploadInline{ 0 };
 	std::atomic<uint64_t> uploadHoistedBytes{ 0 };
+	std::atomic<uint64_t> drawDoneCalls{ 0 };
+	std::atomic<uint64_t> drawDoneSyncs{ 0 };
+	std::atomic<uint64_t> drawDoneSyncNs{ 0 };
 	std::atomic<uint64_t> texDecodeNs{ 0 };
 	std::atomic<uint64_t> texUploadNs{ 0 };
 	std::atomic<uint64_t> texCount{ 0 };
@@ -2020,6 +2023,8 @@ namespace
 			{
 				cemuLog_log(LogType::Force, "DrawStats(5s): draws={} (cpu {} ms), streamout draws={} (cpu {} ms), draws skipped for invalid pipeline={}",
 					s_drawStats.drawCount, s_drawStats.drawNs / 1000000, s_drawStats.streamoutDrawCount, s_drawStats.streamoutDrawNs / 1000000, s_drawStats.invalidPipelineCount);
+				cemuLog_log(LogType::Force, "DrawDone(5s): GX2DrawDone calls by the game={}, full GPU waits={} (GPU thread waited {} ms in total)",
+					ClaudeDiag::drawDoneCalls.exchange(0), ClaudeDiag::drawDoneSyncs.exchange(0), ClaudeDiag::drawDoneSyncNs.exchange(0) / 1000000);
 				cemuLog_log(LogType::Force, "RenderPasses(5s): render passes started={}, barriers between draws={}, buffer uploads: before drawing={} ({} KB), in the middle of drawing (ends render pass)={}",
 					ClaudeDiag::renderPassBegins.exchange(0), ClaudeDiag::drawBarriers.exchange(0), ClaudeDiag::uploadHoisted.exchange(0), ClaudeDiag::uploadHoistedBytes.exchange(0) / 1024, ClaudeDiag::uploadInline.exchange(0));
 				cemuLog_log(LogType::Force, "ReuseSmallPasses(5s): {}", ClaudeMemo::TakeReport());

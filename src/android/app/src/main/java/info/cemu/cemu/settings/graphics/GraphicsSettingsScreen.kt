@@ -49,6 +49,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             ),
         )
         Toggle(
+            label = tr("Don't wait for GPU at end of frame (experimental)"),
+            description = tr("Normally the game stops after each frame until the GPU is completely done. This lets the game already start on the next frame. Can speed up some games. Turn off if graphics flicker or the game misbehaves. Takes effect for the next started game"),
+            initialCheckedState = NativeSettings::getSkipDrawDoneSync,
+            onCheckedChanged = NativeSettings::setSkipDrawDoneSync,
+        )
+        Toggle(
             label = tr("Lighter GPU waits (experimental)"),
             description = tr("Lets the GPU start preparing the next drawing step while it is still finishing the previous one. Can speed up some games. Turn off if graphics flicker or look wrong. Takes effect for the next started game"),
             initialCheckedState = NativeSettings::getNarrowBarriers,

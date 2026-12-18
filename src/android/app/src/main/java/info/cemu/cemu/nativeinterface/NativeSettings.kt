@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getSkipDrawDoneSync(): Boolean
+
+    @JvmStatic
+    external fun setSkipDrawDoneSync(value: Boolean)
+
+    @JvmStatic
     external fun getNarrowBarriers(): Boolean
 
     @JvmStatic
