@@ -67,11 +67,11 @@ object NativeFiles {
     fun listFiles(uri: String): Array<String?> {
         val files = ArrayList<String>()
         val directoryUri = uri.fromNativePath()
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-            directoryUri,
-            DocumentsContract.getDocumentId(directoryUri)
-        )
         try {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                directoryUri,
+                DocumentsContract.getDocumentId(directoryUri)
+            )
             contentResolver.query(
                 childrenUri,
                 arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),

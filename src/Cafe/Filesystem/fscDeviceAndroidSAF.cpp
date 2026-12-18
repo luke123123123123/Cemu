@@ -4,6 +4,7 @@
 #include "Common/FileStream.h"
 #include "Common/android/FilesystemAndroid.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -162,8 +163,14 @@ namespace
 	// Android's storage access (SAF) is very slow when asked to open a file that does not exist (an exception
 	// is thrown per probe, ~30 ms each). The game probes many optional files, so we list each directory once
 	// and answer "does not exist" from memory.
+	struct DirState
+	{
+		enum Kind { Unknown, Missing, Exists } kind = Unknown;
+		std::unordered_set<std::string> names; // lower-case entry names (only for Exists)
+	};
 	std::mutex s_dirCacheMutex;
-	std::unordered_map<std::string, std::shared_ptr<std::unordered_set<std::string>>> s_dirCache; // value null = listing unusable
+	std::unordered_map<std::string, std::shared_ptr<DirState>> s_dirCache;
+	std::atomic<uint32> s_fastMissing{0}, s_slowUnsafeName{0}, s_slowUnknownDir{0}, s_slowPresent{0}, s_slowLogged{0};
 
 	std::string AsciiLower(std::string s)
 	{
@@ -184,6 +191,35 @@ namespace
 		return true;
 	}
 
+	// caller holds the mutex
+	std::shared_ptr<DirState> GetDirState(const fs::path& dir, int depth)
+	{
+		std::string key = _pathToUtf8(dir);
+		auto it = s_dirCache.find(key);
+		if (it != s_dirCache.end())
+			return it->second;
+		auto st = std::make_shared<DirState>();
+		auto listed = FilesystemAndroid::ListFiles(dir);
+		if (!listed.empty())
+		{
+			st->kind = DirState::Exists;
+			for (auto& f : listed)
+				st->names.insert(AsciiLower(_pathToUtf8(f.filename())));
+		}
+		else if (depth < 8 && dir.has_parent_path() && dir.parent_path() != dir)
+		{
+			// empty listing: either the directory is empty or it does not exist. Ask the parent.
+			auto ps = GetDirState(dir.parent_path(), depth + 1);
+			std::string name = _pathToUtf8(dir.filename());
+			if (ps->kind == DirState::Missing)
+				st->kind = DirState::Missing;
+			else if (ps->kind == DirState::Exists && IsSafeName(name))
+				st->kind = (ps->names.find(AsciiLower(name)) == ps->names.end()) ? DirState::Missing : DirState::Exists;
+		}
+		s_dirCache[key] = st;
+		return st;
+	}
+
 	// returns true only if we are sure the file/dir does not exist
 	bool SAFKnownMissing(const fs::path& path)
 	{
@@ -191,31 +227,40 @@ namespace
 		if (!FilesystemAndroid::IsContentUri(std::string_view(full)))
 			return false;
 		std::string name = _pathToUtf8(path.filename());
+		const char* reason = nullptr;
 		if (!IsSafeName(name))
-			return false;
-		fs::path parent = path.parent_path();
-		std::string parentKey = _pathToUtf8(parent);
-		std::shared_ptr<std::unordered_set<std::string>> names;
+			reason = "unsafe name";
+		else
 		{
 			std::lock_guard<std::mutex> lock(s_dirCacheMutex);
-			auto it = s_dirCache.find(parentKey);
-			if (it != s_dirCache.end())
-				names = it->second;
-			else
+			auto st = GetDirState(path.parent_path(), 0);
+			if (st->kind == DirState::Missing)
 			{
-				auto listed = FilesystemAndroid::ListFiles(parent);
-				if (!listed.empty())
-				{
-					names = std::make_shared<std::unordered_set<std::string>>();
-					for (auto& f : listed)
-						names->insert(AsciiLower(_pathToUtf8(f.filename())));
-				}
-				s_dirCache[parentKey] = names;
+				s_fastMissing++;
+				return true;
 			}
+			if (st->kind == DirState::Exists)
+			{
+				if (st->names.find(AsciiLower(name)) == st->names.end())
+				{
+					s_fastMissing++;
+					return true;
+				}
+				s_slowPresent++;
+				return false;
+			}
+			reason = "unknown dir";
 		}
-		if (!names)
-			return false; // unknown or empty listing: use the normal slow path
-		return names->find(AsciiLower(name)) == names->end();
+		if (reason[0] == 'u' && reason[1] == 'n' && reason[2] == 's')
+			s_slowUnsafeName++;
+		else
+			s_slowUnknownDir++;
+		if (s_slowLogged++ < 40)
+		{
+			std::string tail = full.size() > 110 ? full.substr(full.size() - 110) : full;
+			cemuLog_log(LogType::Force, "SAF slow path ({}): ...{}", reason, tail);
+		}
+		return false;
 	}
 }
 
@@ -263,6 +308,15 @@ FSCVirtualFile* FSCVirtualFile_AndroidSAF::OpenFile(const fs::path& path, FSC_AC
 	}
 	fscStatus = FSC_STATUS_FILE_NOT_FOUND;
 	ClaudeDiag::fsOpenFailCount++;
+	{
+		static std::atomic<uint32> s_slowFailLogged{0};
+		if (s_slowFailLogged++ < 40)
+		{
+			std::string full = _pathToUtf8(path);
+			std::string tail = full.size() > 110 ? full.substr(full.size() - 110) : full;
+			cemuLog_log(LogType::Force, "SAF slow not-found: ...{} (fast answers so far={}, unsafe name={}, unknown dir={}, in listing={})", tail, s_fastMissing.load(), s_slowUnsafeName.load(), s_slowUnknownDir.load(), s_slowPresent.load());
+		}
+	}
 	return nullptr;
 }
 
