@@ -95,6 +95,48 @@ object NativeFiles {
     }
 
     /**
+     * Like listFiles but every entry is "uri\u0001isDirectory(0/1)\u0001size" so that the native side can
+     * answer later questions about these files without asking Android again.
+     */
+    @Keep
+    @JvmStatic
+    fun listFilesEx(uri: String): Array<String?> {
+        val files = ArrayList<String>()
+        val directoryUri = uri.fromNativePath()
+        try {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                directoryUri,
+                DocumentsContract.getDocumentId(directoryUri)
+            )
+            contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                ),
+                null,
+                null,
+                null
+            ).use { cursor ->
+                while (cursor != null && cursor.moveToNext()) {
+                    val documentId = cursor.getString(0)
+                    val isDir = DocumentsContract.Document.MIME_TYPE_DIR == cursor.getString(1)
+                    val size = if (cursor.isNull(2)) 0L else cursor.getLong(2)
+                    val documentUri =
+                        DocumentsContract.buildDocumentUriUsingTree(directoryUri, documentId)
+                    files.add(documentUri.toNativePath() + "\u0001" + (if (isDir) "1" else "0") + "\u0001" + size)
+                }
+            }
+        } catch (e: Exception) {
+            Log.d("NativeFiles", "Cannot list files: ${e.message}")
+        }
+        var filesArray = arrayOfNulls<String>(files.size)
+        filesArray = files.toArray(filesArray)
+        return filesArray
+    }
+
+    /**
      * If the app has "all files access" and the uri points to a folder on shared storage, returns the plain
      * file path of that folder so that the emulator can read it directly (much faster than going through
      * the storage access framework). Otherwise returns null.

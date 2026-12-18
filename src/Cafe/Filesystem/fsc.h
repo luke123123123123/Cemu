@@ -229,6 +229,7 @@ inline bool FSCDeviceHost_Mount(std::string_view mountPath, std::string_view hos
 			cemuLog_log(LogType::Force, "FSC: mounting {} directly from {} (fast file access)", mountPath, _pathToUtf8(*directPath));
 			return FSCDeviceHostFS_Mount(mountPath, _pathToUtf8(*directPath), priority);
 		}
+		FilesystemAndroid::RegisterGameRoot(_utf8ToPath(hostTargetPath));
 		return FSCDeviceAndroidSAF_Mount(mountPath, hostTargetPath, priority);
 	}
 #endif

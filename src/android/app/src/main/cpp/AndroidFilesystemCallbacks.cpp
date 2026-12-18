@@ -9,6 +9,7 @@ AndroidFilesystemCallbacks::AndroidFilesystemCallbacks()
 	m_isDirectoryMid = env->GetStaticMethodID(*m_fileUtilClass, "isDirectory", "(Ljava/lang/String;)Z");
 	m_isFileMid = env->GetStaticMethodID(*m_fileUtilClass, "isFile", "(Ljava/lang/String;)Z");
 	m_existsMid = env->GetStaticMethodID(*m_fileUtilClass, "exists", "(Ljava/lang/String;)Z");
+	m_listFilesExMid = env->GetStaticMethodID(*m_fileUtilClass, "listFilesEx", "(Ljava/lang/String;)[Ljava/lang/String;");
 	m_toDirectPathMid = env->GetStaticMethodID(*m_fileUtilClass, "toDirectPath", "(Ljava/lang/String;)Ljava/lang/String;");
 }
 
@@ -72,4 +73,35 @@ std::optional<std::filesystem::path> AndroidFilesystemCallbacks::ToDirectPath(co
 		}
 	});
 	return result;
+}
+
+std::vector<FilesystemAndroid::DirEntryInfo> AndroidFilesystemCallbacks::ListFilesEx(const std::filesystem::path& uri)
+{
+	std::vector<FilesystemAndroid::DirEntryInfo> entries;
+	JNIUtils::FiberSafeJNICall([&](JNIEnv* env) {
+		jstring uriString = JNIUtils::ToJString(env, uri);
+		jobjectArray arr = static_cast<jobjectArray>(env->CallStaticObjectMethod(*m_fileUtilClass, m_listFilesExMid, uriString));
+		env->DeleteLocalRef(uriString);
+		if (!arr)
+			return;
+		jsize len = env->GetArrayLength(arr);
+		entries.reserve(len);
+		for (jsize i = 0; i < len; i++)
+		{
+			jstring str = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+			std::string line = JNIUtils::FromJString(env, str);
+			env->DeleteLocalRef(str);
+			size_t p1 = line.find('\x01');
+			size_t p2 = p1 == std::string::npos ? std::string::npos : line.find('\x01', p1 + 1);
+			if (p2 == std::string::npos)
+				continue;
+			FilesystemAndroid::DirEntryInfo info;
+			info.path = std::filesystem::path(line.substr(0, p1));
+			info.isDirectory = line[p1 + 1] == '1';
+			info.size = strtoull(line.c_str() + p2 + 1, nullptr, 10);
+			entries.push_back(std::move(info));
+		}
+		env->DeleteLocalRef(arr);
+	});
+	return entries;
 }

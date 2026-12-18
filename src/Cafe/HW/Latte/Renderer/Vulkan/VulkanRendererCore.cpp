@@ -2049,6 +2049,9 @@ namespace
 				cemuLog_log(LogType::Force, "FileIO(5s): game file opens={} (not found: {}, {} ms), reads={} ({} MB, {} ms)",
 					ClaudeDiag::fsOpenCount.exchange(0), ClaudeDiag::fsOpenFailCount.exchange(0), ClaudeDiag::fsOpenNs.exchange(0) / 1000000,
 					ClaudeDiag::fsReadCount.exchange(0), ClaudeDiag::fsReadBytes.exchange(0) / (1024 * 1024), ClaudeDiag::fsReadNs.exchange(0) / 1000000);
+#if BOOST_PLAT_ANDROID
+				cemuLog_log(LogType::Force, "FileCache: {}", FilesystemAndroid::GetPrefetchStats());
+#endif
 				s_drawStats = DrawStats();
 			}
 		}
