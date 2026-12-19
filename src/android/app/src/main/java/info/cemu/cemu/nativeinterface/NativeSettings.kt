@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getDeeperFrameQueue(): Boolean
+
+    @JvmStatic
+    external fun setDeeperFrameQueue(value: Boolean)
+
+    @JvmStatic
     external fun getSkipDrawDoneSync(): Boolean
 
     @JvmStatic

@@ -49,6 +49,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             ),
         )
         Toggle(
+            label = tr("Let GPU work a frame ahead (experimental)"),
+            description = tr("Lets the game get one extra frame ahead of the GPU. Can give smoother, higher frame rates but adds about one frame (~16 ms) of input delay. Takes effect for the next started game"),
+            initialCheckedState = NativeSettings::getDeeperFrameQueue,
+            onCheckedChanged = NativeSettings::setDeeperFrameQueue,
+        )
+        Toggle(
             label = tr("Don't wait for GPU at end of frame (experimental)"),
             description = tr("Normally the game stops after each frame until the GPU is completely done. This lets the game already start on the next frame. Can speed up some games. Turn off if graphics flicker or the game misbehaves. Takes effect for the next started game"),
             initialCheckedState = NativeSettings::getSkipDrawDoneSync,
