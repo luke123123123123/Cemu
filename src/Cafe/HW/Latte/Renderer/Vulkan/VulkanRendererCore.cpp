@@ -1251,6 +1251,8 @@ void VulkanRenderer::draw_setRenderPass()
 void VulkanRenderer::gpuTs_init()
 {
 	m_gpuTsState = -1;
+	if (!ClaudeDiag::detailedLog)
+		return;
 	if (m_gpuTsPeriod <= 0.0f || m_indices.graphicsFamily < 0)
 		return;
 	uint32 familyCount = 0;
@@ -1798,6 +1800,7 @@ static std::string ClaudeDiag_ReadSystemInfo()
 
 namespace ClaudeDiag
 {
+	bool detailedLog = false;
 	std::atomic<uint64_t> gpuFenceWaitNs{ 0 };
 	std::atomic<uint64_t> gpuFenceWaitCount{ 0 };
 	std::atomic<uint64_t> acquireWaitNs{ 0 };
@@ -1838,6 +1841,8 @@ namespace ClaudeDiag
 	}
 	void NotePassBegin(uint32_t width, uint32_t height, uint32_t colorCount, uint32_t bpp, bool hasDepth)
 	{
+		if (!detailedLog)
+			return;
 		uint64_t key = MakeGroupKey(width, height, colorCount, bpp, hasDepth);
 		s_curGroup = &s_groups[key];
 		s_curGroup->passes++;
@@ -1854,6 +1859,8 @@ namespace ClaudeDiag
 	}
 	void NotePassEnd(const char* file, unsigned line)
 	{
+		if (!detailedLog)
+			return;
 		s_endSites[{ file, line }]++;
 	}
 	std::string TakeGroupReport()
@@ -1894,6 +1901,8 @@ namespace ClaudeDiag
 	static std::map<uint32_t, std::pair<uint64_t, uint64_t>> s_texFormats; // latte format -> (count, bytes)
 	void RecordTexFormat(uint32_t latteFormat, uint64_t bytes)
 	{
+		if (!detailedLog)
+			return;
 		std::lock_guard<std::mutex> lock(s_texFormatMutex);
 		auto& e = s_texFormats[latteFormat];
 		e.first++;
@@ -2026,34 +2035,39 @@ namespace
 					s_drawStats.drawCount, s_drawStats.drawNs / 1000000, s_drawStats.streamoutDrawCount, s_drawStats.streamoutDrawNs / 1000000, s_drawStats.invalidPipelineCount);
 				cemuLog_log(LogType::Force, "DrawDone(5s): GX2DrawDone calls by the game={}, full GPU waits={} (GPU thread waited {} ms in total)",
 					ClaudeDiag::drawDoneCalls.exchange(0), ClaudeDiag::drawDoneSyncs.exchange(0), ClaudeDiag::drawDoneSyncNs.exchange(0) / 1000000);
-				cemuLog_log(LogType::Force, "RenderPasses(5s): render passes started={}, barriers between draws={}, buffer uploads: before drawing={} ({} KB), in the middle of drawing (ends render pass)={}",
-					ClaudeDiag::renderPassBegins.exchange(0), ClaudeDiag::drawBarriers.exchange(0), ClaudeDiag::uploadHoisted.exchange(0), ClaudeDiag::uploadHoistedBytes.exchange(0) / 1024, ClaudeDiag::uploadInline.exchange(0));
-				cemuLog_log(LogType::Force, "ReuseSmallPasses(5s): {}", ClaudeMemo::TakeReport());
-				cemuLog_log(LogType::Force, "FrameStats(5s): frames presented={}, waiting for GPU={} ms ({} waits), waiting for next screen image={} ms, in present call={} ms",
-					ClaudeDiag::presentCount.exchange(0), ClaudeDiag::gpuFenceWaitNs.exchange(0) / 1000000, ClaudeDiag::gpuFenceWaitCount.exchange(0), ClaudeDiag::acquireWaitNs.exchange(0) / 1000000, ClaudeDiag::presentNs.exchange(0) / 1000000);
 				{
 					static uint32 s_lastGameFrameCounter = LatteGPUState.frameCounter;
 					uint32 gameFrames = LatteGPUState.frameCounter - s_lastGameFrameCounter;
 					s_lastGameFrameCounter = LatteGPUState.frameCounter;
 					cemuLog_log(LogType::Force, "GameFrames(5s): emulated game frames={} ({:.1f}/s)", gameFrames, gameFrames / 5.0);
 				}
-#if defined(__linux__)
-				cemuLog_log(LogType::Force, "System: {}", ClaudeDiag_ReadSystemInfo());
-				ClaudeDiag_LogBusyThreads(std::chrono::duration<double>(now - s_drawStats.lastReport).count());
-				ClaudeDiag_LogMemory();
-				ClaudeProf::LogReport();
-#endif
-				cemuLog_log(LogType::Force, "TextureStats(5s): slices converted={}, converted data={} MB, cpu convert={} ms, upload call={} ms",
-					ClaudeDiag::texCount.exchange(0), ClaudeDiag::texBytes.exchange(0) / (1024 * 1024), ClaudeDiag::texDecodeNs.exchange(0) / 1000000, ClaudeDiag::texUploadNs.exchange(0) / 1000000);
-				cemuLog_log(LogType::Force, "TextureFormats(5s) (surface format = slices/converted MB):{}", ClaudeDiag::TakeTexFormatReport());
-				cemuLog_log(LogType::Force, "RenderTargetGroups(5s) (most passes first):{}", ClaudeDiag::TakeGroupReport());
+				cemuLog_log(LogType::Force, "FrameStats(5s): frames presented={}, waiting for GPU={} ms ({} waits), waiting for next screen image={} ms, in present call={} ms",
+					ClaudeDiag::presentCount.exchange(0), ClaudeDiag::gpuFenceWaitNs.exchange(0) / 1000000, ClaudeDiag::gpuFenceWaitCount.exchange(0), ClaudeDiag::acquireWaitNs.exchange(0) / 1000000, ClaudeDiag::presentNs.exchange(0) / 1000000);
 				cemuLog_log(LogType::Force, "FileIO(5s): game file opens={} (not found: {}, {} ms), reads={} ({} MB, {} ms)",
 					ClaudeDiag::fsOpenCount.exchange(0), ClaudeDiag::fsOpenFailCount.exchange(0), ClaudeDiag::fsOpenNs.exchange(0) / 1000000,
 					ClaudeDiag::fsReadCount.exchange(0), ClaudeDiag::fsReadBytes.exchange(0) / (1024 * 1024), ClaudeDiag::fsReadNs.exchange(0) / 1000000);
 #if BOOST_PLAT_ANDROID
 				cemuLog_log(LogType::Force, "FileCache: {}", FilesystemAndroid::GetPrefetchStats());
 #endif
-				cemuLog_log(LogType::Force, "GameThreadWaits(5s) (time game threads spent blocked, biggest first):{}", ClaudeWait_TakeReport());
+				if (ClaudeDiag::detailedLog)
+				{
+					cemuLog_log(LogType::Force, "DrawDone(5s): GX2DrawDone calls by the game={}, full GPU waits={} (GPU thread waited {} ms in total)",
+						ClaudeDiag::drawDoneCalls.exchange(0), ClaudeDiag::drawDoneSyncs.exchange(0), ClaudeDiag::drawDoneSyncNs.exchange(0) / 1000000);
+					cemuLog_log(LogType::Force, "RenderPasses(5s): render passes started={}, barriers between draws={}, buffer uploads: before drawing={} ({} KB), in the middle of drawing (ends render pass)={}",
+						ClaudeDiag::renderPassBegins.exchange(0), ClaudeDiag::drawBarriers.exchange(0), ClaudeDiag::uploadHoisted.exchange(0), ClaudeDiag::uploadHoistedBytes.exchange(0) / 1024, ClaudeDiag::uploadInline.exchange(0));
+					cemuLog_log(LogType::Force, "ReuseSmallPasses(5s): {}", ClaudeMemo::TakeReport());
+#if defined(__linux__)
+					cemuLog_log(LogType::Force, "System: {}", ClaudeDiag_ReadSystemInfo());
+					ClaudeDiag_LogBusyThreads(std::chrono::duration<double>(now - s_drawStats.lastReport).count());
+					ClaudeDiag_LogMemory();
+					ClaudeProf::LogReport();
+#endif
+					cemuLog_log(LogType::Force, "TextureStats(5s): slices converted={}, converted data={} MB, cpu convert={} ms, upload call={} ms",
+						ClaudeDiag::texCount.exchange(0), ClaudeDiag::texBytes.exchange(0) / (1024 * 1024), ClaudeDiag::texDecodeNs.exchange(0) / 1000000, ClaudeDiag::texUploadNs.exchange(0) / 1000000);
+					cemuLog_log(LogType::Force, "TextureFormats(5s) (surface format = slices/converted MB):{}", ClaudeDiag::TakeTexFormatReport());
+					cemuLog_log(LogType::Force, "RenderTargetGroups(5s) (most passes first):{}", ClaudeDiag::TakeGroupReport());
+					cemuLog_log(LogType::Force, "GameThreadWaits(5s) (time game threads spent blocked, biggest first):{}", ClaudeWait_TakeReport());
+				}
 				s_drawStats = DrawStats();
 			}
 		}

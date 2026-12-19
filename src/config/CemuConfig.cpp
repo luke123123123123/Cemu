@@ -151,7 +151,8 @@ XMLConfigParser CemuConfig::Load(XMLConfigParser& parser)
 	vk_hoist_uploads = graphic.get("vkHoistUploads", true);
 	vk_narrow_barriers = graphic.get("vkNarrowBarriers", true);
 	vk_skip_drawdone_sync = graphic.get("vkSkipDrawDoneSync", true);
-	vk_deeper_frame_queue = graphic.get("vkDeeperFrameQueue", true);
+	vk_deeper_frame_queue = graphic.get("vkDeeperFrameQueue", false);
+	vk_detailed_log = graphic.get("vkDetailedLog", false);
 	vk_accurate_barriers = graphic.get("vkAccurateBarriers", true); // this used to be "VulkanAccurateBarriers" but because we changed the default to true in 1.27.1 the option name had to be changed
 #if ENABLE_METAL
 	force_mesh_shaders = graphic.get("ForceMeshShaders", false);
@@ -400,6 +401,7 @@ XMLConfigParser CemuConfig::Save(XMLConfigParser& parser)
 	graphic.set("vkNarrowBarriers", vk_narrow_barriers);
 	graphic.set("vkSkipDrawDoneSync", vk_skip_drawdone_sync);
 	graphic.set("vkDeeperFrameQueue", vk_deeper_frame_queue);
+	graphic.set("vkDetailedLog", vk_detailed_log);
 
 	auto overlay_node = graphic.set("Overlay");
 	overlay_node.set("Position", overlay.position);

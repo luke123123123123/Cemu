@@ -10,6 +10,7 @@
 #include <unordered_map>
 #endif
 #include <chrono>
+#include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
 #include <algorithm>
 #include "Cafe/HW/Espresso/PPCState.h"
 
@@ -36,6 +37,8 @@ namespace ClaudeWait
 
 	static void Begin(void* thread, const char* name, void* hostRet)
 	{
+		if (!ClaudeDiag::detailedLog)
+			return;
 		Start st;
 		st.t = std::chrono::steady_clock::now();
 		if (name)
@@ -57,6 +60,8 @@ namespace ClaudeWait
 
 	static void End(void* thread)
 	{
+		if (!ClaudeDiag::detailedLog)
+			return;
 		auto now = std::chrono::steady_clock::now();
 		std::lock_guard<std::mutex> lock(s_mutex);
 		auto it = s_starts.find(thread);

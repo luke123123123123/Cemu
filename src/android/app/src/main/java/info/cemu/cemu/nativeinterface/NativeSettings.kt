@@ -62,6 +62,12 @@ object NativeSettings {
     external fun setDownscalingFilter(value: Int)
 
     @JvmStatic
+    external fun getDetailedLog(): Boolean
+
+    @JvmStatic
+    external fun setDetailedLog(value: Boolean)
+
+    @JvmStatic
     external fun getDeeperFrameQueue(): Boolean
 
     @JvmStatic

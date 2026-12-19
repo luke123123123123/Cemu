@@ -49,6 +49,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             ),
         )
         Toggle(
+            label = tr("Detailed performance log (a bit slower)"),
+            description = tr("Adds extra measurements to the log file. Only turn on when asked to share a log for troubleshooting. Takes effect for the next started game"),
+            initialCheckedState = NativeSettings::getDetailedLog,
+            onCheckedChanged = NativeSettings::setDetailedLog,
+        )
+        Toggle(
             label = tr("Let GPU work a frame ahead (experimental)"),
             description = tr("Lets the game get one extra frame ahead of the GPU. Can give smoother, higher frame rates but adds about one frame (~16 ms) of input delay. Takes effect for the next started game"),
             initialCheckedState = NativeSettings::getDeeperFrameQueue,

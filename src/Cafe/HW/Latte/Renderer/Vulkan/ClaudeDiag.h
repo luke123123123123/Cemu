@@ -6,6 +6,7 @@
 // Diagnostics counters (test build): time the CPU spends waiting for the GPU / for the screen
 namespace ClaudeDiag
 {
+	extern bool detailedLog;                      // heavy measurements (CPU sampling, GPU timestamps, wait statistics); off by default
 	extern std::atomic<uint64_t> gpuFenceWaitNs;   // waiting for GPU command buffers to finish
 	extern std::atomic<uint64_t> gpuFenceWaitCount;
 	extern std::atomic<uint64_t> acquireWaitNs;    // waiting for the next swapchain image (screen / vsync)
