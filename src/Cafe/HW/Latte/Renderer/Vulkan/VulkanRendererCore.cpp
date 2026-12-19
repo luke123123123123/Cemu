@@ -1,6 +1,7 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
 #include <chrono>
 #include "Cafe/HW/Latte/Renderer/Vulkan/ClaudeDiag.h"
+std::string ClaudeWait_TakeReport();
 #include <mutex>
 #include <map>
 #include <vector>
@@ -2052,6 +2053,7 @@ namespace
 #if BOOST_PLAT_ANDROID
 				cemuLog_log(LogType::Force, "FileCache: {}", FilesystemAndroid::GetPrefetchStats());
 #endif
+				cemuLog_log(LogType::Force, "GameThreadWaits(5s) (time game threads spent blocked, biggest first):{}", ClaudeWait_TakeReport());
 				s_drawStats = DrawStats();
 			}
 		}
