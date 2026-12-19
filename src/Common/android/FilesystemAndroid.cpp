@@ -1,6 +1,8 @@
 #include "FilesystemAndroid.h"
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <fstream>
 #include <mutex>
 #include <thread>
@@ -33,15 +35,19 @@ struct DirInfo
 std::mutex s_mutex;
 std::unordered_map<std::string, std::shared_ptr<DirInfo>> s_dirCache;
 std::vector<std::string> s_roots;
-std::unordered_map<std::string, int> s_prefetchedFds;
+std::unordered_map<std::string, std::vector<int>> s_prefetchedFds; // several ready-to-use fds per path (the game opens files repeatedly)
+size_t s_prefetchedFdCount = 0;
+std::deque<std::string> s_refillQueue;
+std::condition_variable s_refillCv;
 std::unordered_set<std::string> s_historySet;
 fs::path s_historyPath;
 std::vector<std::string> s_historyDirs, s_historyFiles;
 bool s_historyLoaded = false;
 bool s_prefetchStarted = false;
-std::atomic<uint32_t> s_statLookupHit{0}, s_statLookupUnknown{0}, s_statPrefetchedOpened{0}, s_statPrefetchHandedOver{0}, s_statSlowOpens{0}, s_statDirsListed{0}, s_statPrefetchFailed{0};
+std::atomic<uint32_t> s_statLookupHit{0}, s_statLookupUnknown{0}, s_statPrefetchedOpened{0}, s_statPrefetchHandedOver{0}, s_statSlowOpens{0}, s_statDirsListed{0}, s_statPrefetchFailed{0}, s_statRefilled{0};
 std::atomic<bool> s_prefetchDone{false};
 constexpr size_t kMaxPrefetchFds = 1200;
+constexpr int kInitialCopies = 2;
 
 std::string AsciiLower(std::string s)
 {
@@ -165,24 +171,24 @@ void PrefetchWorkerMain()
             size_t i = nextFile++;
             if (i >= files.size())
                 break;
+            for (int copy = 0; copy < kInitialCopies; copy++)
             {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                if (s_prefetchedFds.size() >= kMaxPrefetchFds)
+                {
+                    std::lock_guard<std::mutex> lock(s_mutex);
+                    if (s_prefetchedFdCount >= kMaxPrefetchFds)
+                        return;
+                }
+                int fd = g_filesystemCallbacks->OpenContentUri(_utf8ToPath(files[i]));
+                if (fd < 0)
+                {
+                    s_statPrefetchFailed++;
                     break;
-                if (s_prefetchedFds.count(files[i]))
-                    continue;
-            }
-            int fd = g_filesystemCallbacks->OpenContentUri(_utf8ToPath(files[i]));
-            if (fd < 0)
-            {
-                s_statPrefetchFailed++;
-                continue;
-            }
-            std::lock_guard<std::mutex> lock(s_mutex);
-            if (!s_prefetchedFds.emplace(files[i], fd).second)
-                close(fd);
-            else
+                }
+                std::lock_guard<std::mutex> lock(s_mutex);
+                s_prefetchedFds[files[i]].push_back(fd);
+                s_prefetchedFdCount++;
                 s_statPrefetchedOpened++;
+            }
         }
     };
     std::vector<std::thread> threads;
@@ -191,6 +197,26 @@ void PrefetchWorkerMain()
     for (auto &t : threads)
         t.join();
     s_prefetchDone = true;
+    // keep refilling: whenever the game takes a pre-opened file, open a new copy for the next time it is needed
+    for (;;)
+    {
+        std::string path;
+        {
+            std::unique_lock<std::mutex> lock(s_mutex);
+            s_refillCv.wait(lock, [] { return !s_refillQueue.empty(); });
+            path = std::move(s_refillQueue.front());
+            s_refillQueue.pop_front();
+            if (s_prefetchedFdCount >= kMaxPrefetchFds)
+                continue;
+        }
+        int fd = g_filesystemCallbacks->OpenContentUri(_utf8ToPath(path));
+        if (fd < 0)
+            continue;
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_prefetchedFds[path].push_back(fd);
+        s_prefetchedFdCount++;
+        s_statRefilled++;
+    }
 }
 } // namespace
 
@@ -278,9 +304,9 @@ LookupResult Lookup(const fs::path &path)
 std::string GetPrefetchStats()
 {
     std::lock_guard<std::mutex> lock(s_mutex);
-    return fmt::format("lookups answered from cache={}, unknown={}, dirs listed={}, files pre-opened={} (failed {}, handed to game {}, still waiting {}, done={}), slow opens={}",
+    return fmt::format("lookups answered from cache={}, unknown={}, dirs listed={}, files pre-opened={} (failed {}, handed to game {}, still waiting {}, refilled {}, done={}), slow opens={}",
                        s_statLookupHit.load(), s_statLookupUnknown.load(), s_statDirsListed.load(), s_statPrefetchedOpened.load(), s_statPrefetchFailed.load(),
-                       s_statPrefetchHandedOver.load(), s_prefetchedFds.size(), s_prefetchDone.load(), s_statSlowOpens.load());
+                       s_statPrefetchHandedOver.load(), s_prefetchedFdCount, s_statRefilled.load(), s_prefetchDone.load(), s_statSlowOpens.load());
 }
 
 int OpenContentUri(const fs::path &uri)
@@ -291,12 +317,24 @@ int OpenContentUri(const fs::path &uri)
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         auto it = s_prefetchedFds.find(key);
-        if (it != s_prefetchedFds.end())
+        if (it != s_prefetchedFds.end() && !it->second.empty())
         {
-            int fd = it->second;
-            s_prefetchedFds.erase(it);
+            int fd = it->second.back();
+            it->second.pop_back();
+            s_prefetchedFdCount--;
             s_statPrefetchHandedOver++;
+            if (s_prefetchDone)
+            {
+                s_refillQueue.push_back(key);
+                s_refillCv.notify_one();
+            }
             return fd;
+        }
+        // not ready (yet): make sure a copy exists for next time
+        if (s_prefetchDone && UnderRegisteredRoot(key) && s_historySet.count("F" + key))
+        {
+            s_refillQueue.push_back(key);
+            s_refillCv.notify_one();
         }
     }
     int fd = g_filesystemCallbacks->OpenContentUri(uri);
